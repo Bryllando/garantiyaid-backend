@@ -115,6 +115,7 @@ test("Phase 8 route surface exposes every dashboard, report, fund, and CSV endpo
     { path: "/distributions/:distributionId", methods: ["get"] },
   ]);
   assert.deepEqual(routeSurface(reportRoutes), [
+    { path: "/programs/:programId/beneficiaries", methods: ["get"] },
     { path: "/snapshot", methods: ["get"] },
     { path: "/explain", methods: ["post"] },
     { path: "/distributions/:distributionId/summary", methods: ["get"] },
