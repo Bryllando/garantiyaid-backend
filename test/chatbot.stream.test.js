@@ -96,3 +96,16 @@ for (const question of ["ca nyou tell me how this system works?", "help me how t
     assert.match(finished.data.messageText, /\*\*Distribution events\*\*/);
   });
 }
+
+test("the exact reminder question completes the staff stream without a model", { timeout: 5_000 }, async (t) => {
+  const url = await testServer(t, "How to prepare a Reminder");
+  const provider = t.mock.method(Completions.prototype, "create", async () => {
+    throw new Error("Reminder guidance must stay available without the model.");
+  });
+  const response = await fetch(url, { method: "POST", headers: { Accept: "text/event-stream" } });
+  const text = await response.text();
+  const done = text.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))).find(event => event.type === "done");
+  assert.equal(provider.mock.callCount(), 0);
+  assert.match(done.data.messageText, /Preview recipients and message/);
+  assert.match(done.data.messageText, /Confirm and queue/);
+});

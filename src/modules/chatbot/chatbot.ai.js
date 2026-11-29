@@ -1,8 +1,9 @@
 import { env } from "../../config/env.js";
-import { createMistralClient, INTERACTIVE_AI_TIMEOUT_MS, MISTRAL_MODEL } from "../../lib/mistral.js";
+import { createMistralClient, MISTRAL_MODEL } from "../../lib/mistral.js";
 import { noHtmlMarkup } from "./chatbot.schemas.js";
 import { staffAdministrationGuidance, staffNavigationGuidance, staffOversightGuidance, staffOverviewGuidance, staffScheduleGuidance, staffSystemWalkthrough, staffWorkflowGuidance } from "./staff-workflow-guidance.js";
 import { processExplanation } from "./chatbot.process-explanations.js";
+import { staffReminderGuidance } from "./staff-reminder-guidance.js";
 
 const SAFE_EXTERNAL_INTENTS = new Set([
   "GREETING",
@@ -16,6 +17,7 @@ const SAFE_EXTERNAL_INTENTS = new Set([
   "STAFF_GREETING",
 ]);
 const FIRST_ANSWER_TIMEOUT_MS = 4_000;
+const STAFF_ANSWER_TIMEOUT_MS = 4_500;
 
 const STAFF_GUIDANCE = Object.freeze({
   en: Object.freeze({
@@ -58,7 +60,7 @@ export async function generateExternalChatbotAnswer({
   promptMessages,
   apiKey = env.nvidiaApiKey,
   client,
-  timeoutMs = intent?.startsWith("STAFF_") ? INTERACTIVE_AI_TIMEOUT_MS : FIRST_ANSWER_TIMEOUT_MS,
+  timeoutMs = intent?.startsWith("STAFF_") ? STAFF_ANSWER_TIMEOUT_MS : FIRST_ANSWER_TIMEOUT_MS,
   firstTextTimeoutMs = FIRST_ANSWER_TIMEOUT_MS,
   signal: callerSignal,
   onText,
@@ -140,6 +142,7 @@ export async function generateStaffAssistantAnswer({
     else if (/\b(?:beneficiar(?:y|ies)|benepisyaryo|sitio|purok)\b/i.test(previousQuestion)) intent = "BENEFICIARY";
   }
   const workflowAnswer = staffOversightGuidance({ language, messageText, staffRole, history })
+    ?? staffReminderGuidance({ intent, language, messageText, history })
     ?? staffSystemWalkthrough({ intent, language, messageText, history, staffRole })
     ?? processExplanation({ intent, language, messageText, history })?.messageText
     ?? staffWorkflowGuidance(intent, language)

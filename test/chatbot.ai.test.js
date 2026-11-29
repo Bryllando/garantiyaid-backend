@@ -11,6 +11,31 @@ import { staffAssistantMessageSchema } from "../src/modules/chatbot/chatbot.sche
 
 const testApiKey = "synthetic-test-key";
 
+test("common reminder questions get short replies without calling the model", async () => {
+  const examples = [
+    ["How to prepare a Reminder", "HELP", "en", /Prepare a reminder.*Match records and preview.*Confirm and queue/s],
+    ["How do I prepare an SMS reminder?", "HELP", "en", /Choose a saved distribution/],
+    ["Unsaon pag-andam og reminder?", "HELP", "ceb", /recipient area/],
+    ["Paano gumawa ng paalala?", "HELP", "fil", /napiling appointment|recipient area/],
+    ["Who receives the reminder?", "BENEFICIARY", "en", /valid Philippine mobile number.*Completed claims/s],
+    ["Kinsa ang makadawat sa SMS?", "HELP", "ceb", /assigned barangay/],
+    ["Why no reminder recipients?", "HELP", "en", /scheduled appointment/],
+    ["Can I schedule the reminder for later?", "SCHEDULE", "en", /future Philippine date and time/],
+    ["Why did the SMS fail?", "DELIVERY", "en", /open the delivery record/],
+    ["What can I ask about reminders?", "HELP", "en", /Who receives the reminder/],
+    ["Who gets it?", "HELP", "en", /eligible recipients/, [{ role: "user", content: "How to prepare a reminder?" }]],
+  ];
+  const provider = { chat: { completions: { create: async () => assert.fail("Reminder guidance must stay available without a model.") } } };
+  for (const [messageText, intent, language, expected, history] of examples) {
+    const reply = await generateStaffAssistantAnswer({ intent, language, messageText, staffRole: "BARANGAY_FACILITATOR", history }, {
+      apiKey: testApiKey, client: provider,
+    });
+    assert.match(reply.messageText, expected, messageText);
+    assert.ok(reply.messageText.split(/\s+/).length <= 70, messageText);
+    assert.equal(reply.externalAiUsed, false);
+  }
+});
+
 test("audit, conversation history and beneficiary PDF questions use current role-aware guidance", async () => {
   const provider = { chat: { completions: { create: async () => assert.fail("This question has a built-in answer.") } } };
   const cases = [
