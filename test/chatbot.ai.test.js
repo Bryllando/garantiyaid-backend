@@ -7,8 +7,49 @@ import {
   generateStaffAssistantAnswer,
 } from "../src/modules/chatbot/chatbot.ai.js";
 import { MISTRAL_MODEL } from "../src/lib/mistral.js";
+import { staffAssistantMessageSchema } from "../src/modules/chatbot/chatbot.schemas.js";
 
 const testApiKey = "synthetic-test-key";
+
+test("audit, conversation history and beneficiary PDF questions use current role-aware guidance", async () => {
+  const provider = { chat: { completions: { create: async () => assert.fail("This question has a built-in answer.") } } };
+  const cases = [
+    ["Pwede ba i-delete ang audit records?", "SYSTEM_ADMIN", /Read-only ang \*\*Audit logs/],
+    ["Can I remove them?", "DSWD_STAFF", /Technical details/, [{ role: "user", content: "Where are Audit logs?" }]],
+    ["How to download a PDF list of program beneficiaries?", "SYSTEM_ADMIN", /Download beneficiary PDF/],
+    ["How to download a PDF list of program beneficiaries?", "BARANGAY_FACILITATOR", /Para sa Admin ug DSWD staff/],
+    ["How do I delete my assistant history?", "DSWD_STAFF", /30 ka adlaw/],
+    ["Can I delete the public chatbot history?", "SYSTEM_ADMIN", /Walay Delete sa history screen/],
+  ];
+  for (const [messageText, staffRole, expected, history] of cases) {
+    const answer = await generateStaffAssistantAnswer({ intent: "HELP", language: "ceb", messageText, staffRole, history }, {
+      apiKey: testApiKey, client: provider,
+    });
+    assert.match(answer.messageText, expected);
+    assert.equal(answer.externalAiUsed, false);
+  }
+});
+
+test("an older assistant reply with HTML does not make a normal follow-up fail validation", () => {
+  const input = { intent: "HELP", messageText: "Where do I go next?", history: [
+    { role: "user", content: "Where are Audit logs?" },
+    { role: "assistant", content: "<strong>Old answer</strong>" },
+  ] };
+  assert.deepEqual(staffAssistantMessageSchema.parse(input).history, [input.history[0]]);
+  assert.equal(staffAssistantMessageSchema.safeParse({ ...input, messageText: "<div>new question</div>" }).success, false);
+});
+
+test("provider HTML is replaced by the approved fallback", async () => {
+  const chunks = [];
+  const result = await generateStaffAssistantAnswer({ intent: "HELP", language: "en", messageText: "Help me" }, {
+    apiKey: testApiKey, onText: text => chunks.push(text),
+    client: { chat: { completions: { create: async function* () {
+      yield { choices: [{ delta: { content: "<strong>Bad formatting</strong>" }, finish_reason: "stop" }] };
+    } } } },
+  });
+  assert.match(result.messageText, /Which screen/);
+  assert.deepEqual(chunks, [""]);
+});
 
 test("role walkthroughs answer the reported question offline and keep the authenticated role", async () => {
   const question = "step by step how this works as a  admin";
@@ -204,7 +245,8 @@ test("staff guidance stops waiting before the first token and falls back without
     staffRole: "SYSTEM_ADMIN",
   }, {
     apiKey: testApiKey,
-    timeoutMs: 5,
+    timeoutMs: 1_000,
+    firstTextTimeoutMs: 5,
     client: { chat: { completions: { create: async (_body, { signal }) => {
       calls++;
       try {

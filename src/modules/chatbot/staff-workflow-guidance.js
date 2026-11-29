@@ -63,10 +63,61 @@ const staffStart = {
 };
 
 const reportGuidance = [
-  "1. Open **Reports**. The distribution status report shows authorized event totals.\n2. For details, choose a report type and event. Apply the relevant filters, then select **Generate report**.\n3. **Download report PDF** uses the generated report’s coverage. A **full-event CSV** covers the selected event. **Explain with AI** summarizes the report’s figures.",
-  "1. Buksan ang **Reports** para makita ang totals ng awtorisadong distribution events.\n2. Piliin ang report type at event. Ilagay ang filters, pagkatapos piliin ang **Generate report**.\n3. Sakop ng **Download report PDF** ang generated report. Sakop ng **full-event CSV** ang napiling event. Ipinapaliwanag ng **Explain with AI** ang mga numero sa report.",
-  "1. Ablihi ang **Reports** para makita ang totals sa awtorisadong distribution events.\n2. Pilia ang report type ug event, i-apply ang filters, dayon pilia ang **Generate report**.\n3. Ang **Download report PDF** mosunod sa scope sa generated report. Ang **full-event CSV** para sa napiling event. Ang **Explain with AI** mopasabot sa figures sa report.",
+  "In **Reports**, open **Event totals** for the overall counts. For an event, open **Distribution reports**, choose the report type and event, apply any filters, and select **Generate report**. Use **Download report PDF** for the result or **Download full-event CSV** for the selected event.",
+  "Sa **Reports**, buksan ang **Event totals** para sa kabuuang bilang. Para sa isang event, buksan ang **Distribution reports**, piliin ang report type at event, ilagay ang filters, at piliin ang **Generate report**. Gamitin ang **Download report PDF** para sa resulta o **Download full-event CSV** para sa event.",
+  "Sa **Reports**, ablihi ang **Event totals** para sa kinatibuk-ang ihap. Para sa usa ka event, ablihi ang **Distribution reports**, pilia ang report type ug event, i-apply ang filters, ug pilia ang **Generate report**. Gamita ang **Download report PDF** para sa resulta o **Download full-event CSV** para sa event.",
 ];
+
+const oversightGuidance = {
+  audit: [
+    "**Audit logs** is read-only. Admin and DSWD staff can filter events, open **View details**, or use **Download PDF**. The event, actor and time are shown first. IDs and any recorded source IP are under **Technical details** for tracing a record.",
+    "Read-only ang **Audit logs**. Puwedeng mag-filter, magbukas ng **View details**, at gumamit ng **Download PDF** ang Admin at DSWD staff. Nasa unahan ang event, actor at oras. Nasa **Technical details** ang IDs at anumang naitalang source IP.",
+    "Read-only ang **Audit logs**. Ang Admin ug DSWD staff makagamit sa filters, **View details**, ug **Download PDF**. Una makita ang event, actor ug oras. Ang IDs ug source IP kung na-record naa sa **Technical details** para ma-trace ang record.",
+  ],
+  roster: [
+    "Open **Reports → Program beneficiaries**, choose the assistance program, then select **Download beneficiary PDF**. It includes every approved beneficiary for that program, including those waiting for a distribution schedule.",
+    "Buksan ang **Reports → Program beneficiaries**, piliin ang assistance program, at gamitin ang **Download beneficiary PDF**. Kasama ang lahat ng aprubadong beneficiary sa program, pati ang naghihintay pa ng schedule.",
+    "Ablihi ang **Reports → Program beneficiaries**, pilia ang assistance program, dayon **Download beneficiary PDF**. Apil ang tanang approved beneficiaries sa program, bisan wala pa silay schedule.",
+  ],
+  restricted: [
+    "**Reports** and **Audit logs** require an Admin or DSWD staff account. Ask one of those staff members to review the record.",
+    "Para sa Admin at DSWD staff ang **Reports** at **Audit logs**. Hilingin sa kanila na suriin ang record.",
+    "Para sa Admin ug DSWD staff ang **Reports** ug **Audit logs**. Hangyoa sila nga mosusi sa record.",
+  ],
+  history: [
+    "In **Staff Assistant → Conversations**, use **Archive** to hide a conversation or **Delete** to remove your own conversation. Saved staff chats expire after 30 days without use. **Help cases** and their history have separate review workflows.",
+    "Sa **Staff Assistant → Conversations**, gamitin ang **Archive** para itago ang usapan o **Delete** para alisin ang sarili mong conversation. Nag-e-expire ang staff chats pagkatapos ng 30 araw na hindi ginagamit. Hiwalay ang review ng **Help cases** at history nito.",
+    "Sa **Staff Assistant → Conversations**, gamita ang **Archive** para itago ang conversation o **Delete** para tangtangon ang imong kaugalingong chat. Mo-expire ang staff chats human sa 30 ka adlaw nga walay paggamit. Lahi ang review sa **Help cases** ug ang history niini.",
+  ],
+  cases: [
+    "**Help cases** keeps a separate history. Staff can review and resolve cases through their assigned workflow. The history screen has no delete action.",
+    "May hiwalay na history ang **Help cases**. Puwedeng suriin at i-resolve ng staff ang mga kasong sakop nila. Walang delete action sa history screen.",
+    "Lahi ang history sa **Help cases**. Makareview ug maka-resolve ang staff sa mga case nga sakop nila. Walay Delete sa history screen.",
+  ],
+};
+
+export function staffOversightGuidance({ language, messageText, staffRole, history = [] }) {
+  const current = normalizeChatbotText(messageText);
+  const isRemovalFollowUp = /^(?:can (?:i|we|you) (?:delete|remove) (?:it|them|these)|(?:pwede|puwede) ba (?:ni|na|ra ni|ra na) (?:i )?delete|ma delete (?:ra )?ni(?: sila)?)$/.test(current);
+  const question = isRemovalFollowUp
+    ? normalizeChatbotText(history.findLast(turn => turn.role === "user")?.content ?? current)
+    : current;
+  const index = { en: 0, fil: 1, ceb: 2 }[language] ?? 0;
+  const audit = /\baudit (?:logs?|records?|trail|histor(?:y|ies))\b/.test(question);
+  const roster = /\b(?:beneficiar(?:y|ies)|benepisyaryo)\b/.test(question)
+    && /\b(?:program|programa)\b/.test(question) && /\b(?:list|listing|lista|roster|report|pdf)\b/.test(question);
+  const supportHistory = /\b(?:help cases?|(?:public|beneficiary) (?:help|chatbot))\b/.test(question)
+    && /\b(?:histor(?:y|ies)|delet(?:e|ion)|remove|archive)\b/.test(question);
+  const staffHistory = /\b(?:chat(?:bot)?|conversation|assistant) histor(?:y|ies)\b|\bhistory (?:of |sa |ng )?(?:my |akong )?(?:chats?|conversations?|chatbot|assistant)\b/.test(question);
+  const authorized = staffRole === "SYSTEM_ADMIN" || staffRole === "DSWD_STAFF";
+  return [
+    (audit || roster) && !authorized && oversightGuidance.restricted[index],
+    audit && authorized && oversightGuidance.audit[index],
+    roster && authorized && oversightGuidance.roster[index],
+    supportHistory && oversightGuidance.cases[index],
+    staffHistory && !supportHistory && oversightGuidance.history[index],
+  ].filter(Boolean).join("\n\n") || undefined;
+}
 
 const scheduleGuidance = {
   SYSTEM_ADMIN: [

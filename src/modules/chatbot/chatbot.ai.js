@@ -1,6 +1,7 @@
 import { env } from "../../config/env.js";
-import { createMistralClient, MISTRAL_MODEL } from "../../lib/mistral.js";
-import { staffAdministrationGuidance, staffNavigationGuidance, staffOverviewGuidance, staffScheduleGuidance, staffSystemWalkthrough, staffWorkflowGuidance } from "./staff-workflow-guidance.js";
+import { createMistralClient, INTERACTIVE_AI_TIMEOUT_MS, MISTRAL_MODEL } from "../../lib/mistral.js";
+import { noHtmlMarkup } from "./chatbot.schemas.js";
+import { staffAdministrationGuidance, staffNavigationGuidance, staffOversightGuidance, staffOverviewGuidance, staffScheduleGuidance, staffSystemWalkthrough, staffWorkflowGuidance } from "./staff-workflow-guidance.js";
 import { processExplanation } from "./chatbot.process-explanations.js";
 
 const SAFE_EXTERNAL_INTENTS = new Set([
@@ -14,6 +15,7 @@ const SAFE_EXTERNAL_INTENTS = new Set([
   "STAFF_HELP",
   "STAFF_GREETING",
 ]);
+const FIRST_ANSWER_TIMEOUT_MS = 4_000;
 
 const STAFF_GUIDANCE = Object.freeze({
   en: Object.freeze({
@@ -56,18 +58,20 @@ export async function generateExternalChatbotAnswer({
   promptMessages,
   apiKey = env.nvidiaApiKey,
   client,
-  // The hosted model can spend its first minute reasoning before emitting visible text.
-  timeoutMs = 90_000,
+  timeoutMs = intent?.startsWith("STAFF_") ? INTERACTIVE_AI_TIMEOUT_MS : FIRST_ANSWER_TIMEOUT_MS,
+  firstTextTimeoutMs = FIRST_ANSWER_TIMEOUT_MS,
   signal: callerSignal,
   onText,
 }) {
   callerSignal?.throwIfAborted();
   if (!apiKey || !SAFE_EXTERNAL_INTENTS.has(intent)) return null;
 
+  const firstText = new AbortController();
+  const firstTextTimer = setTimeout(() => firstText.abort(), firstTextTimeoutMs);
+  firstTextTimer.unref();
   try {
     const provider = client ?? createMistralClient({ apiKey, timeoutMs });
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+    const signal = AbortSignal.any([firstText.signal, AbortSignal.timeout(timeoutMs), ...(callerSignal ? [callerSignal] : [])]);
     const stream = await provider.chat.completions.create({
         model: MISTRAL_MODEL,
         stream: true,
@@ -99,7 +103,12 @@ export async function generateExternalChatbotAnswer({
       }
       messageText += text;
       if (messageText.length > 2_000) return null;
-      if (text) onText?.(messageText.replace(/<br\s*\/?>/gi, "\n"));
+      if (text) {
+        const displayText = messageText.replace(/<br\s*\/?>/gi, "\n");
+        if (!noHtmlMarkup(displayText)) return null;
+        if (displayText.trim()) clearTimeout(firstTextTimer);
+        onText?.(displayText);
+      }
     }
     if (signal.aborted) return null;
     if (finishReason !== "stop") return null;
@@ -108,6 +117,8 @@ export async function generateExternalChatbotAnswer({
   } catch {
     callerSignal?.throwIfAborted();
     return null;
+  } finally {
+    clearTimeout(firstTextTimer);
   }
 }
 
@@ -128,7 +139,8 @@ export async function generateStaffAssistantAnswer({
     else if (/\b(?:sms|reminder|notification|delivery|pahibalo|mensahe)\b/i.test(previousQuestion)) intent = "DELIVERY";
     else if (/\b(?:beneficiar(?:y|ies)|benepisyaryo|sitio|purok)\b/i.test(previousQuestion)) intent = "BENEFICIARY";
   }
-  const workflowAnswer = staffSystemWalkthrough({ intent, language, messageText, history, staffRole })
+  const workflowAnswer = staffOversightGuidance({ language, messageText, staffRole, history })
+    ?? staffSystemWalkthrough({ intent, language, messageText, history, staffRole })
     ?? processExplanation({ intent, language, messageText, history })?.messageText
     ?? staffWorkflowGuidance(intent, language)
     ?? staffNavigationGuidance({ intent, language, messageText, staffRole });

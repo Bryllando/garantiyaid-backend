@@ -11,15 +11,15 @@ const language = z.preprocess(
   z.enum(CHATBOT_LANGUAGES),
 );
 
-function noHtmlMarkup(value) {
+export function noHtmlMarkup(value) {
   return !/<\/?[a-z][^>]*>/i.test(value) && !/<script\b/i.test(value);
 }
 
-const messageText = z.string()
+const boundedMessageText = z.string()
   .trim()
   .min(1, "messageText is required.")
-  .max(1_000, "messageText must not exceed 1000 characters.")
-  .refine(noHtmlMarkup, "HTML markup is not allowed in chatbot messages.");
+  .max(1_000, "messageText must not exceed 1000 characters.");
+const messageText = boundedMessageText.refine(noHtmlMarkup, "HTML markup is not allowed in chatbot messages.");
 
 const booleanQuery = z.preprocess((value) => {
   if (value === "true" || value === true) return true;
@@ -97,10 +97,10 @@ export const staffAssistantMessageSchema = z.object({
   language: language.default("en"),
   intent: z.enum(["GREETING", "SCHEDULE", "DELIVERY", "BENEFICIARY", "HELP", ...Object.keys(STAFF_WORKFLOW_GUIDANCE)]),
   messageText: messageText.refine((value) => value.length <= 300, "messageText must not exceed 300 characters."),
-  history: z.array(z.object({
-    role: z.enum(["user", "assistant"]),
-    content: messageText,
-  }).strict()).max(6).default([]),
+  history: z.array(z.discriminatedUnion("role", [
+    z.object({ role: z.literal("user"), content: messageText }).strict(),
+    z.object({ role: z.literal("assistant"), content: boundedMessageText }).strict(),
+  ])).max(6).default([]).transform(history => history.filter(message => noHtmlMarkup(message.content))),
 }).strict();
 
 export const CHATBOT_LIMITS = Object.freeze({
