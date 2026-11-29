@@ -11,6 +11,15 @@ Staff API for Barangay, DSWD and Admin workflows. Local acceptance used Node 24.
 
 `/api/v1/health` is liveness; `/api/v1/health/ready` checks PostgreSQL and writable evidence storage. Uploads default to `./uploads`; `UPLOAD_ROOT` selects an absolute private volume root and is required in production. Never serve uploads statically. Existing document keys remain portable when moving the complete document tree.
 
+### Sample data for reports
+
+With an active System Admin and DSWD Staff account in local development, run `node scripts/prepare-report-demo.js --local-demo` from the backend folder. Then open **Reports → Program beneficiaries** and download either example:
+
+- **DEMO-REPORT-AID** has three approved beneficiaries, one of whom has no distribution schedule. The fourth application is pending.
+- **DEMO-REPORT-EDU** has one approved beneficiary in a closed program.
+
+Under **Distribution reports**, search for **DEMO ONLY - Assistance distribution**. Its summary shows two appointments (one checked in and one missed) and one verified claim awaiting a simulated credit. Rerunning the setup preserves the existing sample records.
+
 ## Operations and verification
 
 - [Railway backend and hosted frontend deployment](docs/pilot-deployment.md)
