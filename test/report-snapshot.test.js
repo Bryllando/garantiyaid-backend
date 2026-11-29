@@ -4,10 +4,31 @@ import { reportSnapshotQuerySchema } from "../src/modules/reports/report.schemas
 import { collectReportPages, generateReportSnapshot, reportFacts } from "../src/modules/reports/reportSnapshot.service.js";
 import { explainReportFacts } from "../src/modules/reports/report.ai.js";
 import { getAuditExport } from "../src/modules/audit/audit.service.js";
+import { generateProgramBeneficiaryReport } from "../src/modules/reports/report.service.js";
 
 const distributionId = "11111111-1111-4111-8111-111111111111";
 const actor = { role: "SYSTEM_ADMIN", userId: "admin" };
 const date = new Date("2026-11-17T01:00:00Z");
+
+test("a program roster uses approved enrollment without requiring a scheduled event", async () => {
+  const programId = "22222222-2222-4222-8222-222222222222";
+  const program = { programId, programName: "Education assistance", programCode: "EDU" };
+  const beneficiary = { firstName: "María", middleName: null, lastName: "Peña", barangay: { barangayName: "Apas", city: "Cebu City" } };
+  const database = { program: { findUnique: async query => {
+    assert.deepEqual(query.where, { programId });
+    assert.deepEqual(query.select.enrollments.where, { status: "APPROVED" });
+    assert.equal(query.select.enrollments.take, undefined);
+    return { ...program, enrollments: [{ beneficiary, enrollmentDate: date }] };
+  } } };
+  for (const role of ["SYSTEM_ADMIN", "DSWD_STAFF"]) {
+    const result = await generateProgramBeneficiaryReport(programId, { role }, database);
+    assert.equal(result.total, 1);
+    assert.deepEqual(result.program, program);
+    assert.deepEqual(result.beneficiaries, [{ name: "María Peña", barangay: "Apas, Cebu City", enrollmentDate: "2026-11-17" }]);
+  }
+  await assert.rejects(generateProgramBeneficiaryReport(programId, { role: "BARANGAY_FACILITATOR" }, {}), { code: "FORBIDDEN" });
+  await assert.rejects(generateProgramBeneficiaryReport(programId, actor, { program: { findUnique: async () => null } }), { code: "PROGRAM_NOT_FOUND" });
+});
 const distribution = { distributionId, distributionDate: date, startTime: date, endTime: date, title: "Assistance event", deliveryMode: "SIMULATED_WALLET", program: { programName: "Assistance" }, barangay: { barangayName: "Apas" } };
 
 function databaseFixture() {

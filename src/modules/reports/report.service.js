@@ -1,5 +1,7 @@
 import { distributionReconciliation } from "../distributions/distributionReconciliation.service.js";
 import prisma from "../../lib/prisma.js";
+import { AppError } from "../../utils/AppError.js";
+import { assertDetailedReportAllowed } from "../dashboard/dashboard.policy.js";
 import {
   PHILIPPINE_TIME_ZONE,
   REPORT_DISCLAIMER,
@@ -69,6 +71,35 @@ function beneficiaryName(beneficiary) {
   return [beneficiary.firstName, beneficiary.middleName, beneficiary.lastName]
     .filter(Boolean)
     .join(" ");
+}
+
+export async function generateProgramBeneficiaryReport(programId, staffUser, database = prisma) {
+  assertDetailedReportAllowed(staffUser);
+  const program = await database.program.findUnique({
+    where: { programId },
+    select: {
+      programId: true, programCode: true, programName: true,
+      enrollments: {
+        where: { status: "APPROVED" },
+        orderBy: [{ beneficiary: { lastName: "asc" } }, { beneficiary: { firstName: "asc" } }, { beneficiaryId: "asc" }],
+        select: {
+          enrollmentDate: true,
+          beneficiary: { select: {
+            firstName: true, middleName: true, lastName: true,
+            barangay: { select: { barangayName: true, city: true } },
+          } },
+        },
+      },
+    },
+  });
+  if (!program) throw new AppError(404, "PROGRAM_NOT_FOUND", "Assistance program was not found.");
+  const { enrollments, ...identity } = program;
+  const beneficiaries = enrollments.map(({ beneficiary, enrollmentDate }) => ({
+    name: beneficiaryName(beneficiary),
+    barangay: [beneficiary.barangay.barangayName, beneficiary.barangay.city].filter(Boolean).join(", "),
+    enrollmentDate: enrollmentDate.toISOString().slice(0, 10),
+  }));
+  return { program: identity, generatedAt: new Date().toISOString(), beneficiaries, total: beneficiaries.length };
 }
 
 function reportEnvelope(type, distributionId, data, generatedAt = new Date()) {

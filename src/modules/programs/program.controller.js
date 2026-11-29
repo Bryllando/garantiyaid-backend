@@ -82,7 +82,7 @@ export const listPrograms = asyncHandler(async (req, res) => {
     prisma.program.findMany({
       where,
       select: programSelect,
-      orderBy: [{ createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }, { programId: "asc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),

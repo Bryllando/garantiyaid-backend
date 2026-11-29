@@ -3,6 +3,7 @@ import { authenticateStaff } from "../../middleware/authenticate.js";
 import { authorizeRoles } from "../../middleware/authorize.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import { reportSnapshotQuerySchema } from "./report.schemas.js";
+import { programIdSchema } from "../programs/program.schemas.js";
 import { reportRateLimiter } from "../../middleware/rateLimit.js";
 import {
   DETAILED_REPORT_ROLES,
@@ -24,12 +25,14 @@ import {
   getFundUtilizationReport,
   getQueueScheduleReport,
   getReportSnapshot,
+  getProgramBeneficiaryReport,
   explainReportSnapshot,
 } from "./report.controller.js";
 
 const reportRoutes = Router();
 
 reportRoutes.use(authenticateStaff, reportRateLimiter);
+reportRoutes.get("/programs/:programId/beneficiaries", authorizeRoles(...DETAILED_REPORT_ROLES), validateParams(programIdSchema), getProgramBeneficiaryReport);
 reportRoutes.get("/snapshot", authorizeRoles(...DETAILED_REPORT_ROLES), validateQuery(reportSnapshotQuerySchema), getReportSnapshot);
 reportRoutes.post("/explain", authorizeRoles(...DETAILED_REPORT_ROLES), validateBody(reportSnapshotQuerySchema), explainReportSnapshot);
 reportRoutes.get(

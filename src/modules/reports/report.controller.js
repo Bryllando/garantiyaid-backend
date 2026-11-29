@@ -15,12 +15,14 @@ import {
   generateDistributionSummaryReport,
   generateFundUtilizationReport,
   generateQueueScheduleReport,
+  generateProgramBeneficiaryReport,
 } from "./report.service.js";
 
 export function buildReportAuditLog(req, {
   action,
   reportType,
   distributionId = null,
+  programId,
   format = "JSON",
   rowCount,
 }) {
@@ -28,12 +30,13 @@ export function buildReportAuditLog(req, {
     userId: req.auth.userId,
     action,
     entityAffected: "REPORT",
-    recordId: distributionId,
+    recordId: programId ?? distributionId,
     ipAddress: clientIpAddress(req),
     details: {
       reportType,
       format,
       distributionId,
+      ...(programId && { programId }),
       ...(Number.isInteger(rowCount) ? { rowCount } : {}),
       prototypeComplianceReview: true,
       coaCertified: false,
@@ -146,6 +149,13 @@ export const getReportSnapshot = asyncHandler(async (req, res) => {
   report.facts = reportFacts(report);
   await recordReportAction(req, { action: "REPORT_SNAPSHOT_GENERATED", reportType: report.reportType, distributionId: report.distributionId });
   res.status(200).json({ success: true, data: { report } });
+});
+
+export const getProgramBeneficiaryReport = asyncHandler(async (req, res) => {
+  const { programId } = req.validatedParams;
+  const report = await generateProgramBeneficiaryReport(programId, req.staffUser);
+  await recordReportAction(req, { action: "PROGRAM_BENEFICIARIES_REPORT_GENERATED", reportType: "PROGRAM_BENEFICIARIES", programId, rowCount: report.total });
+  res.set("Cache-Control", "private, no-store").json({ success: true, data: { report } });
 });
 
 export const explainReportSnapshot = asyncHandler(async (req, res) => {
