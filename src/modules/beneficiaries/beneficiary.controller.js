@@ -5,29 +5,15 @@ import { clientIpAddress } from "../../utils/clientIp.js";
 import {
   assertNoPotentialDuplicateBeneficiary,
   beneficiarySelect,
+  createBeneficiaryRecord,
+  ensureActiveBarangay,
   getBeneficiaryOrThrow,
 } from "./beneficiary.service.js";
 import {
   assertBeneficiaryUpdateAllowed,
-  resolveBeneficiaryCreateBarangay,
   resolveBeneficiaryListBarangay,
 } from "./beneficiary.policy.js";
 import { assertBiometricConsentManageAllowed } from "../biometrics/biometric.policy.js";
-
-async function ensureActiveBarangay(barangayId, database) {
-  const barangay = await database.barangay.findUnique({
-    where: { barangayId },
-    select: { barangayId: true, isActive: true },
-  });
-
-  if (!barangay) {
-    throw new AppError(404, "BARANGAY_NOT_FOUND", "Barangay was not found.");
-  }
-
-  if (!barangay.isActive) {
-    throw new AppError(400, "BARANGAY_INACTIVE", "Beneficiaries cannot be assigned to an inactive barangay.");
-  }
-}
 
 async function writeBeneficiary(operation) {
   try {
@@ -39,31 +25,12 @@ async function writeBeneficiary(operation) {
 }
 
 export const createBeneficiary = asyncHandler(async (req, res) => {
-  const barangayId = resolveBeneficiaryCreateBarangay(
-    req.staffUser,
-    req.validatedBody.barangayId,
-  );
   const beneficiary = await writeBeneficiary(async (tx) => {
-    await ensureActiveBarangay(barangayId, tx);
-    await assertNoPotentialDuplicateBeneficiary({ ...req.validatedBody, barangayId }, tx);
-    const createdBeneficiary = await tx.beneficiary.create({
-      data: { ...req.validatedBody, barangayId },
-      select: { beneficiaryId: true },
+    const beneficiaryId = await createBeneficiaryRecord(tx, req.validatedBody, req.staffUser, {
+      ipAddress: clientIpAddress(req),
     });
-
-    await tx.auditLog.create({
-      data: {
-        userId: req.auth.userId,
-        action: "BENEFICIARY_CREATED",
-        entityAffected: "BENEFICIARY",
-        recordId: createdBeneficiary.beneficiaryId,
-        ipAddress: clientIpAddress(req),
-        details: { source: "STAFF_WEB" },
-      },
-    });
-
     return tx.beneficiary.findUniqueOrThrow({
-      where: { beneficiaryId: createdBeneficiary.beneficiaryId },
+      where: { beneficiaryId },
       select: beneficiarySelect,
     });
   });

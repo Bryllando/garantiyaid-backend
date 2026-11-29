@@ -11,7 +11,7 @@ import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { authenticateMobile } from "./mobileAccount.auth.js";
 import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.policy.js";
-import { beneficiarySelect } from "./beneficiary.service.js";
+import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
 import { createBeneficiarySchema } from "./beneficiary.schemas.js";
 
 const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
@@ -25,6 +25,7 @@ const listSchema = z.object({
 const paramsSchema = z.object({ accountId: z.uuid() });
 const decisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("LINK"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.number().int().positive(), note: z.string().trim().min(5).max(2000) }).strict(),
+  z.object({ decision: z.literal("REGISTER_AND_LINK"), beneficiary: createBeneficiarySchema, confirmedIdentity: z.literal(true), revision: z.number().int().positive(), note: z.string().trim().min(5).max(2000) }).strict(),
   z.object({ decision: z.literal("RECOVERY"), beneficiaryId: z.uuid(), revision: z.number().int().positive(), note: z.string().trim().min(5).max(500) }).strict(),
   z.object({ decision: z.literal("REJECT"), revision: z.number().int().positive(), note: z.string().trim().min(5).max(2000) }).strict(),
 ]);
@@ -114,10 +115,14 @@ staffMobileAccountRoutes.get("/", validateQuery(listSchema), asyncHandler(async 
 
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
   const { accountId } = req.validatedParams;
-  const { decision, revision, note, beneficiaryId } = req.validatedBody;
+  const { decision, revision, note, beneficiary: registration } = req.validatedBody;
+  const registering = decision === "REGISTER_AND_LINK";
+  const linking = decision === "LINK" || registering;
   const scope = beneficiaryAccessScope(req.staffUser);
+  const ipAddress = clientIpAddress(req);
   try {
     const account = await prisma.$transaction(async tx => {
+      let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: accountSelect });
       if (!existing) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
       if (existing.status !== "PENDING" || existing.revision !== revision) throw conflict();
@@ -131,19 +136,32 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
         if (!beneficiary) throw new AppError(404, "BENEFICIARY_NOT_FOUND", "An active beneficiary in your authorized area was not found.");
         if (beneficiary.barangayId !== existing.barangayId) throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The requested barangay differs from the beneficiary record. Correct the request or verified record before linking.");
       }
+      if (registering) {
+        if (registration.barangayId && registration.barangayId !== existing.barangayId) {
+          throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The new record must use the request's barangay. Request a correction if the barangay is wrong.");
+        }
+        const identityChanged = registration.birthDate.getTime() !== existing.birthDate.getTime()
+          || ["firstName", "middleName", "lastName"].some(field => (registration[field] ?? null) !== existing[field]);
+        if (identityChanged) await assertNoPotentialDuplicateBeneficiary(existing, tx);
+        beneficiaryId = await createBeneficiaryRecord(tx, { ...registration, barangayId: existing.barangayId }, req.staffUser, {
+          ipAddress, source: "MOBILE_ACCOUNT_REQUEST",
+        });
+      }
       const updated = await tx.mobileBeneficiaryAccount.updateMany({
         where: { accountId, status: "PENDING", revision, ...scope },
-        data: { status: decision === "LINK" ? "LINKED" : "REJECTED", beneficiaryId: decision === "LINK" ? beneficiaryId : null, revision: { increment: 1 }, reviewNote: decision === "RECOVERY" ? "Contact the barangay office for assisted account recovery using your existing record." : note, reviewedAt: new Date(), reviewedById: req.auth.userId },
+        data: { status: linking ? "LINKED" : "REJECTED", beneficiaryId: linking ? beneficiaryId : null, revision: { increment: 1 }, reviewNote: registering ? null : decision === "RECOVERY" ? "Contact the barangay office for assisted account recovery using your existing record." : note, reviewedAt: new Date(), reviewedById: req.auth.userId },
       });
       if (updated.count !== 1) throw conflict();
       await tx.auditLog.create({ data: {
-        userId: req.auth.userId, action: decision === "LINK" ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
-        ipAddress: clientIpAddress(req), details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note },
+        userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
+        ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note },
       } });
       return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
-    });
+    }, registering ? { isolationLevel: "Serializable" } : undefined);
     res.json({ success: true, data: { account } });
   } catch (error) {
+    if (error.code === "P2034") throw conflict();
+    if (registering && error.code === "P2002") throw new AppError(409, "POSSIBLE_DUPLICATE_BENEFICIARY", "The email or PhilSys number may belong to an existing beneficiary. Search the records before continuing.");
     if (error.code === "P2002") throw new AppError(409, "BENEFICIARY_ALREADY_LINKED", "This beneficiary already has a linked mobile account. Do not create another beneficiary; ask the administrator to review account ownership.");
     throw error;
   }

@@ -135,6 +135,74 @@ test("approval links the imported person without overwriting identity, documents
   assert.equal(writes, 1);
 });
 
+test("staff registration and linking share one serializable transaction and cannot be repeated", async t => {
+  let account = pending(), creates = 0;
+  const audits = [];
+  const note = "Checked the birth record and mobile account ownership in person.";
+  replace(t, prisma, "$transaction", (callback, options) => {
+    assert.equal(options.isolationLevel, "Serializable");
+    return callback({
+      barangay: { findUnique: async ({ where }) => { assert.deepEqual(where, { barangayId }); return { isActive: true }; } },
+      beneficiary: {
+        findFirst: async ({ where }) => { assert.equal(where.barangayId, barangayId); return null; },
+        create: async ({ data }) => {
+          assert.equal(data.barangayId, barangayId);
+          assert.equal(data.birthDate.toISOString().slice(0, 10), profile.birthDate);
+          assert.equal(data.address, "Synthetic address");
+          creates++;
+          return { beneficiaryId };
+        },
+      },
+      mobileBeneficiaryAccount: {
+        findFirst: async ({ where }) => { assert.deepEqual(where, { accountId, barangayId }); return account; },
+        updateMany: async ({ where, data }) => {
+          assert.deepEqual(where, { accountId, barangayId, status: "PENDING", revision: 1 });
+          assert.equal(data.reviewedById, actor.userId);
+          assert.equal(data.reviewNote, null);
+          account = { ...account, ...data, revision: 2 };
+          return { count: 1 };
+        },
+        findUniqueOrThrow: async () => account,
+      },
+      auditLog: { create: async ({ data }) => audits.push(data) },
+    });
+  });
+  const { barangayId: _barangayId, ...identity } = profile;
+  const body = { decision: "REGISTER_AND_LINK", revision: 1, confirmedIdentity: true, note,
+    beneficiary: { ...identity, sex: "FEMALE", address: "Synthetic address" } };
+  const send = input => post(`/mobile-account-requests/${accountId}/decision`, signAccessToken(actor), input);
+  assert.equal((await send({ ...body, confirmedIdentity: false })).status, 400);
+  assert.equal((await send({ ...body, note: "  " })).status, 400);
+  assert.equal((await send({ ...body, beneficiary: { ...body.beneficiary, barangayId: actor.userId } })).status, 409);
+  const response = await send(body);
+  assert.equal(response.status, 200);
+  const linked = (await response.json()).data.account;
+  assert.equal(linked.status, "LINKED");
+  assert.equal(linked.beneficiaryId, beneficiaryId);
+  assert.equal((await send(body)).status, 409);
+  assert.equal(creates, 1);
+  assert.deepEqual(audits.map(audit => [audit.action, audit.userId, audit.recordId]), [
+    ["BENEFICIARY_CREATED", actor.userId, beneficiaryId], ["MOBILE_ACCOUNT_LINKED", actor.userId, accountId],
+  ]);
+  assert.deepEqual(audits[1].details, { beneficiaryId, revision: 2, note });
+});
+
+test("register and link checks the submitted identity even when a reviewer edits the name", async t => {
+  replace(t, prisma, "$transaction", callback => callback({
+    mobileBeneficiaryAccount: { findFirst: async () => pending() },
+    beneficiary: {
+      findFirst: async ({ where }) => { assert.equal(where.lastName.equals, profile.lastName); return { beneficiaryId }; },
+      create: () => assert.fail("An existing beneficiary blocks new registration"),
+    },
+  }));
+  const response = await post(`/mobile-account-requests/${accountId}/decision`, signAccessToken(actor), {
+    decision: "REGISTER_AND_LINK", revision: 1, confirmedIdentity: true, note: "Checked official records.",
+    beneficiary: { ...profile, lastName: "Corrected", sex: "FEMALE", address: "Synthetic address" },
+  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error.code, "POSSIBLE_DUPLICATE_BENEFICIARY");
+});
+
 test("missing confirmation, out-of-scope records, stale revisions and another account's person are blocked", async t => {
   assert.equal((await post(`/mobile-account-requests/${accountId}/decision`, signAccessToken(actor), { ...decision(), confirmedIdentity: false })).status, 400);
   let account = pending(), person = null, writeConflict = false;

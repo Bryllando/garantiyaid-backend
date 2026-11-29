@@ -1,6 +1,6 @@
 # Beneficiary mobile account linking
 
-One person has one canonical `Beneficiary.beneficiaryId`. Existing web/import records are reused. A mobile login is a separate identity, linked only after staff verify account ownership and supporting records. Linking does not create a person, merge records, overwrite documents, enroll in a program, or pass biometric/claim verification.
+One person has one canonical `Beneficiary.beneficiaryId`. A mobile login is a separate identity, linked only after staff verify account ownership and supporting records. Staff reuse the existing beneficiary record or register one during review. Both paths leave enrollment and biometric or claim verification to their existing workflows.
 
 ## Staff workflow
 
@@ -10,7 +10,7 @@ Open **Beneficiaries → Mobile account requests** as Admin or Barangay Facilita
 2. Confirm the person and account ownership against supporting evidence. A shared name or phone number alone is insufficient.
 3. Choose the correct record, select **Review account link**, confirm identity, and record the evidence checked. The database permits one linked account per beneficiary and one request per trusted mobile identity.
 4. If details are wrong, choose **Request correction** and write a reason. The mobile app reads that reason and resubmits the corrected request with its latest revision.
-5. If no beneficiary exists, first search and use the existing registration/import workflow to create one verified record, then refresh and link it. Never create another person to get around an occupied mobile-account link.
+5. If no beneficiary exists, choose **Register and link beneficiary**. Verify the submitted details, complete the registration fields, and record the evidence checked. The verified record and the link are saved together. Use account recovery for a person with an occupied link.
 
 The reviewer, reason, target beneficiary, time, and request revision are audit logged. Conflicting/stale decisions fail with 409; refresh before deciding again. Approved links cannot be reassigned through these endpoints. Account recovery or a suspected incorrect link must go to the administrator for investigation; there is no silent unlink/merge shortcut.
 
