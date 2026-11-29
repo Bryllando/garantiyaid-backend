@@ -27,6 +27,16 @@ Set `MOBILE_AUTH_MODE=SMS` and a persistent, private `MOBILE_AUTH_SECRET` of at 
 
 The opt-in HTTP acceptance test `test/mobileClaims.integration.test.js` uses a disposable loopback database named `garantiyaid_mobile_test`, development OTP, and a controlled face-service response. Set `RUN_MOBILE_CLAIM_INTEGRATION=1` for that test after applying migrations. A physical-device walkthrough separately verifies SMS delivery, selfie liveness and camera scanning.
 
+## Mobile request submissions
+
+The shared API accepts complete evidence packages before linking. After applying the mobile intake migration, an OTP-authenticated mobile client can call `GET /api/v1/mobile/intakes` to see its own submissions and correction targets. Submit or resubmit with `POST /api/v1/mobile/intakes` using multipart form data. Include a JSON `submission` field and one `documents` file per entry in its `documents` array, in the same order. Upload limits are six documents at 5 MiB each. Document entries use the existing `documentType` and optional `documentName` fields.
+
+- `REGISTRATION` uses `details` with the standard beneficiary registration fields, `photoIdIndex` identifying the JPEG or PNG ID document, `consentVersion: "mobile-intake-selfie-v1"`, and `consentGiven: true`. Include a live `selfie` JPEG or PNG file. The staff inbox uses the existing account request ID.
+- `BURIAL` uses a stable client-generated UUID `intakeId` and `details` with `deceasedName`, `deathDate` (YYYY-MM-DD), `relationship`, and `purpose`. The living applicant uses their own OTP session. Staff can prepare a draft referral or attach the files to a matching editable referral after the applicant is linked.
+- To answer a correction, include the revision from `GET /api/v1/mobile/intakes` and send the corrected package. An unchanged retry of a submitted package returns its existing state. A completed request retains its review history.
+
+The consent screen must disclose the comparison of the live selfie to the photo ID or a trusted reference already associated with the selected beneficiary. It must also disclose that authorized System Administrators can privately preview the selfie for up to 24 hours. The new routes depend on the configured field encryption key and private document storage. Raw selfies are encrypted in the database and are cleared when staff resolve the submission or the preview expires.
+
 ## External signed-assertion clients
 
 Configure the API with the mobile backend's **RSA public key** in `MOBILE_AUTH_PUBLIC_KEY`, plus matching `MOBILE_AUTH_ISSUER` and `MOBILE_AUTH_AUDIENCE`. The private signing key stays on the trusted mobile backend. Never bundle it or the staff JWT secret in the mobile app.

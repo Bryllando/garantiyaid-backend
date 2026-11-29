@@ -9,6 +9,7 @@ import { startAssistantHistoryCleanup } from "./modules/chatbot/assistantHistory
 import { startBeneficiaryImportWorker } from "./workers/beneficiaryImport.worker.js";
 import { startProgramImportWorker } from "./workers/programImport.worker.js";
 import { startStaffImportWorker } from "./workers/staffImport.worker.js";
+import { startMobileSelfieCleanup } from "./modules/mobile/mobileIntake.service.js";
 import {
   closeNotificationRealtimeSubscriber,
   startNotificationRealtimeSubscriber,
@@ -31,7 +32,7 @@ server.on("error", (error) => {
 server.listen({ port: env.port, ...(env.devQuickLoginEnabled ? { host: "127.0.0.1" } : {}) }, () => {
   // A second instance must not process jobs before it can own the API port.
   void startNotificationRealtimeSubscriber();
-  stopWorkers.push(startProgramImportWorker(), startStaffImportWorker(), startBeneficiaryImportWorker(), startAssistantHistoryCleanup());
+  stopWorkers.push(startProgramImportWorker(), startStaffImportWorker(), startBeneficiaryImportWorker(), startAssistantHistoryCleanup(), startMobileSelfieCleanup());
   console.log(`GarantiyAid API listening on port ${env.port}.`);
 });
 

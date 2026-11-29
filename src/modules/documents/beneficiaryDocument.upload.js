@@ -30,3 +30,8 @@ export const uploadBeneficiaryDocument = multer({
     fieldSize: 256,
   },
 }).single("file");
+
+export const uploadMobileIntakeFiles = multer({
+  storage,
+  limits: { files: 7, fileSize: BENEFICIARY_DOCUMENT_MAX_BYTES, fields: 1, parts: 8, fieldSize: 16 * 1024 },
+}).fields([{ name: "documents", maxCount: 6 }, { name: "selfie", maxCount: 1 }]);

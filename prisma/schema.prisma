@@ -569,6 +569,7 @@ model BeneficiaryMobileSession {
 }
 
 model MobileBeneficiaryAccount {
+  intakes MobileIntake[]
   phoneLogin BeneficiaryMobileAccount?
   identityStatus String @default("REQUIRED") @map("identity_status") @db.VarChar(30)
   identityDocumentId String? @map("identity_document_id") @db.Uuid
@@ -597,6 +598,29 @@ model MobileBeneficiaryAccount {
   @@unique([issuer, subject])
   @@index([barangayId, status, createdAt])
   @@map("mobile_beneficiary_accounts")
+}
+
+model MobileIntake {
+  intakeId        String    @id @map("intake_id") @db.Uuid
+  accountId       String    @map("account_id") @db.Uuid
+  kind            String    @db.VarChar(20)
+  status          String    @default("SUBMITTED") @db.VarChar(20)
+  revision        Int       @default(1)
+  details         Json
+  files           Json
+  fingerprint     String    @db.VarChar(64)
+  faceCheck       Json?     @map("face_check")
+  selfie          String?   @db.Text
+  selfieExpiresAt DateTime? @map("selfie_expires_at") @db.Timestamptz(6)
+  correction      Json?
+  referralId      String?   @map("referral_id") @db.Uuid
+  submittedAt     DateTime  @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  account         MobileBeneficiaryAccount @relation(fields: [accountId], references: [accountId], onDelete: Restrict)
+
+  @@index([accountId, kind])
+  @@index([kind, status, submittedAt])
+  @@index([selfieExpiresAt])
+  @@map("mobile_intakes")
 }
 
 model Enrollment {

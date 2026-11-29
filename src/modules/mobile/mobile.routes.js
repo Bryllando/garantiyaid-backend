@@ -24,6 +24,8 @@ import { z } from "zod";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import { uploadBiometricCapture } from "../biometrics/biometric.upload.js";
 import { submitIdentity } from "./mobileIdentity.service.js";
+import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
+import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
 
 const mobileRoutes = Router();
 mobileRoutes.use((_req,res,next) => { res.set("Cache-Control","private, no-store"); next(); });
@@ -46,9 +48,15 @@ mobileRoutes.post("/auth/otp/verify", mobileAuthenticationRateLimiter, validateB
   res.json({ success: true, data: await verifyMobileOtp(req.validatedBody) });
 }));
 
-mobileRoutes.use(["/beneficiaries/me", "/auth/logout"], asyncHandler(async (req, _res, next) => {
+mobileRoutes.use(["/beneficiaries/me", "/auth/logout", "/intakes"], asyncHandler(async (req, _res, next) => {
   req.mobileSession = await authenticateMobile(req.get("authorization"));
   next();
+}));
+mobileRoutes.get("/intakes", asyncHandler(async (req, res) => {
+  res.json({ success: true, data: { intakes: await listOwnedIntakes(req.mobileSession) } });
+}));
+mobileRoutes.post("/intakes", biometricRateLimiter, uploadMobileIntakeFiles, asyncHandler(async (req, res) => {
+  res.json({ success: true, data: { intake: await submitMobileIntake(req.mobileSession, req.body?.submission, req.files) } });
 }));
 mobileRoutes.get("/beneficiaries/me", (req, res) => {
   res.json({ success: true, data: mobileProfile(req.mobileSession.account) });
