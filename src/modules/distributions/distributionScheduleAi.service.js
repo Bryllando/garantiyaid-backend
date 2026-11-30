@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
-import { createMistralClient, MISTRAL_MODEL } from "../../lib/mistral.js";
+import { createMistralClient, INTERACTIVE_AI_TIMEOUT_MS, MISTRAL_MODEL } from "../../lib/mistral.js";
 import { distributionSlotCoversBeneficiary } from "./distributionSlot.service.js";
 
 export const aiScheduleConfirmSchema = z.object({
@@ -84,14 +84,13 @@ export function expandAiSuggestion(problem, raw) {
 
 export async function suggestAiSchedule(problem, { client, apiKey = env.nvidiaApiKey } = {}) {
   if (!client && !apiKey) throw new AppError(503, "AI_SCHEDULER_NOT_CONFIGURED", "AI scheduling is unavailable. Configure NVIDIA_API_KEY on the server. Existing scheduling tools remain available.");
-  const provider = client ?? createMistralClient({ apiKey });
+  const provider = client ?? createMistralClient({ apiKey, timeoutMs: INTERACTIVE_AI_TIMEOUT_MS });
   let result;
   try {
     result = await provider.chat.completions.create({
       model: MISTRAL_MODEL,
       temperature: 0,
       max_tokens: 8192,
-      reasoning_effort: "high",
       tool_choice: { type: "function", function: { name: "propose_schedule" } },
       tools: [{ type: "function", function: { name: "propose_schedule", description: "Return a draft schedule for staff review. This does not save appointments.", parameters: {
         type: "object", additionalProperties: false, required: ["summary", "assignments"], properties: {
@@ -103,7 +102,7 @@ export async function suggestAiSchedule(problem, { client, apiKey = env.nvidiaAp
         { role: "system", content: "Propose a distribution appointment schedule from anonymous group counts and slots. Assign every member of every group exactly once, using only its eligibleSlotIds. Existing occupied places are fixed. Never exceed slot capacity including occupied places. Prefer lower peak occupancy ratios across available slots, then earlier slots when ratios are equal. Handle groups with fewer eligible slots first. Return aggregated group/slot counts, omit zero counts. Give a short explanation in English of your proposed distribution; do not claim a proven optimum, invent facts or give instructions. Call propose_schedule exactly once with the complete proposal. This is a proposal for staff review, not permission to save." },
         { role: "user", content: JSON.stringify(problem.input) },
       ],
-    }, { signal: AbortSignal.timeout(90_000) });
+    }, { signal: AbortSignal.timeout(INTERACTIVE_AI_TIMEOUT_MS) });
   } catch (error) {
     const failure = {
       401: ["AI_SCHEDULER_CREDENTIALS_REJECTED", "NVIDIA rejected the server's API key. Ask the administrator to replace the NVIDIA key and restart the backend. No appointments were saved."],
@@ -122,4 +121,43 @@ export async function suggestAiSchedule(problem, { client, apiKey = env.nvidiaAp
     raw = JSON.parse(calls[0].function.arguments);
   } catch { throw new AppError(502, "AI_SCHEDULE_INVALID_RESPONSE", "The AI returned an incomplete draft. Try generating again; no appointments were saved."); }
   return { ...expandAiSuggestion(problem, raw), model: result.model || MISTRAL_MODEL };
+}
+
+export async function suggestScheduleDraft(problem, providerOptions) {
+  try {
+    return { ...await suggestAiSchedule(problem, providerOptions), source: "AI" };
+  } catch (error) {
+    if (!(error instanceof AppError) || (!error.code.startsWith("AI_SCHEDULER_") && error.code !== "AI_SCHEDULE_INVALID_RESPONSE")) throw error;
+  }
+
+  const slots = problem.slots.map(slot => ({ ...slot, members: [] }));
+  const occupancy = slot => (slot.occupied + slot.members.length) / slot.capacity;
+  function place(member, visited) {
+    const candidates = member.eligibleSlots.filter(slot => !visited.has(slot)).sort((a, b) => occupancy(a) - occupancy(b));
+    const available = candidates.find(slot => occupancy(slot) < 1);
+    if (available) { available.members.push(member); return true; }
+
+    // An eligible slot can be freed by moving one of its proposed appointments.
+    for (const slot of candidates) {
+      if (visited.has(slot)) continue;
+      visited.add(slot);
+      for (const [index, occupant] of slot.members.entries()) {
+        if (place(occupant, visited)) { slot.members[index] = member; return true; }
+      }
+    }
+    return false;
+  }
+
+  const groups = [...problem.groups].sort((a, b) => a.eligibleSlotIds.length - b.eligibleSlotIds.length);
+  for (const group of groups) {
+    const eligibleSlots = group.eligibleSlotIds.map(id => slots[Number(id.slice(1)) - 1]);
+    for (const { allocationId } of group.allocations) {
+      if (!place({ allocationId, eligibleSlots }, new Set())) {
+        throw new AppError(409, "INSUFFICIENT_DISTRIBUTION_SERVICE_AREA_CAPACITY", "Available time slots cannot fit everyone in their service areas. Add capacity to the affected sessions, then try again.");
+      }
+    }
+  }
+  const assignments = slots.flatMap(slot => slot.members.map(({ allocationId }) => ({ allocationId, slotId: slot.slotId })));
+  validateDraftAssignments(assignments, groups.flatMap(group => group.allocations), problem.slots);
+  return { source: "AVAILABLE_SLOTS", model: null, summary: "The AI service was unavailable. This draft uses eligible time slots and their remaining capacity.", assignments };
 }

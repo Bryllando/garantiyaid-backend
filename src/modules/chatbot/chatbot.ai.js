@@ -79,7 +79,6 @@ export async function generateExternalChatbotAnswer({
         stream: true,
         max_tokens: 2048,
         temperature: 0.2,
-        reasoning_effort: "low",
         messages: promptMessages ?? [
           { role: "system", content: SYSTEM_PROMPT },
           {

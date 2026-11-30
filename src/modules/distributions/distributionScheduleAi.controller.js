@@ -9,7 +9,7 @@ import { publishScheduleUpdated } from "../../realtime/publishers.js";
 import { assertDistributionScheduleManageAllowed } from "./distribution.policy.js";
 import { assertDistributionSchedulesManageable, getDistributionScheduleParentOrThrow, schedulableAllocationSelect } from "./distributionSchedule.service.js";
 import { distributionSlotCoversBeneficiary, distributionSlotSelect, distributionSlotToResponse } from "./distributionSlot.service.js";
-import { buildAiScheduleProblem, scheduleDraftSlots, suggestAiSchedule, validateDraftAssignments } from "./distributionScheduleAi.service.js";
+import { buildAiScheduleProblem, scheduleDraftSlots, suggestScheduleDraft, validateDraftAssignments } from "./distributionScheduleAi.service.js";
 
 const draftOperation = id => `AI_SCHEDULE_DRAFT:${id}`;
 
@@ -30,7 +30,7 @@ export const previewAiDistributionSchedule = asyncHandler(async (req, res) => {
   const { distributionId } = req.validatedParams;
   const context = await prisma.$transaction(tx => scheduleDraftContext(tx, distributionId, req.staffUser), { isolationLevel: "RepeatableRead" });
   const problem = buildAiScheduleProblem(context.allocations, context.slots);
-  const suggestion = await suggestAiSchedule(problem);
+  const suggestion = await suggestScheduleDraft(problem);
   const approval = await prepareAssistantApproval(req.auth.userId, draftOperation(distributionId), { distributionId, sourceHash: context.sourceHash }, { sourceHash: context.sourceHash, ...suggestion });
   res.status(200).json({ success: true, data: {
     draftId: approval.approvalId, expiresAt: approval.approvalExpiresAt,
@@ -60,6 +60,7 @@ export const confirmAiDistributionSchedule = asyncHandler(async (req, res) => {
       if (!draft || new Date(draft.responseBody.approvalExpiresAt) <= new Date()) throw new AppError(409, "AI_SCHEDULE_DRAFT_EXPIRED", "This AI draft is unavailable or expired. Generate a new draft before saving.");
       const context = await scheduleDraftContext(tx, distributionId, req.staffUser);
       const preview = draft.responseBody.preview;
+      const draftUsedAi = preview.source !== "AVAILABLE_SLOTS";
       if (preview.sourceHash !== context.sourceHash) throw new AppError(409, "AI_SCHEDULE_DRAFT_STALE", "Sessions, capacity or beneficiary assignments changed after this draft was generated. Generate a new draft before saving.");
       validateDraftAssignments(assignments, context.allocations, context.slots);
       const nextQueue = new Map(context.slots.map(slot => [slot.slotId, Math.max(0, ...context.schedules.filter(row => row.slotId === slot.slotId).map(row => row.queueNumber))]));
@@ -67,13 +68,13 @@ export const confirmAiDistributionSchedule = asyncHandler(async (req, res) => {
         const allocation = context.allocations.find(row => row.allocationId === assignment.allocationId);
         const queueNumber = nextQueue.get(assignment.slotId) + 1;
         nextQueue.set(assignment.slotId, queueNumber);
-        return { scheduleId: randomUUID(), distributionId, beneficiaryId: allocation.beneficiaryId, slotId: assignment.slotId, queueNumber, status: "SCHEDULED", assignedByAi: preview.assignments.some(row => row.allocationId === assignment.allocationId && row.slotId === assignment.slotId) };
+        return { scheduleId: randomUUID(), distributionId, beneficiaryId: allocation.beneficiaryId, slotId: assignment.slotId, queueNumber, status: "SCHEDULED", assignedByAi: draftUsedAi && preview.assignments.some(row => row.allocationId === assignment.allocationId && row.slotId === assignment.slotId) };
       });
       await tx.schedule.createMany({ data: rows });
       for (const slot of context.slots) {
         if (slot.occupied + rows.filter(row => row.slotId === slot.slotId).length === slot.capacity) await tx.distributionSlot.updateMany({ where: { distributionId, slotId: slot.slotId, slotStatus: "AVAILABLE" }, data: { slotStatus: "FULL" } });
       }
-      await tx.auditLog.createMany({ data: rows.map(row => ({ userId: req.auth.userId, action: "DISTRIBUTION_AI_SCHEDULE_CONFIRMED", entityAffected: "SCHEDULE", recordId: row.scheduleId, ipAddress: clientIpAddress(req), details: { distributionId, draftId, slotId: row.slotId, queueNumber: row.queueNumber, model: preview.model, assignmentSource: row.assignedByAi ? "AI_SUGGESTED" : "STAFF_EDITED_AI_DRAFT" } })) });
+      await tx.auditLog.createMany({ data: rows.map(row => ({ userId: req.auth.userId, action: "DISTRIBUTION_AI_SCHEDULE_CONFIRMED", entityAffected: "SCHEDULE", recordId: row.scheduleId, ipAddress: clientIpAddress(req), details: { distributionId, draftId, slotId: row.slotId, queueNumber: row.queueNumber, model: preview.model, assignmentSource: draftUsedAi ? (row.assignedByAi ? "AI_SUGGESTED" : "STAFF_EDITED_AI_DRAFT") : "AVAILABLE_SLOTS_DRAFT" } })) });
       const responseBody = { success: true, data: { generatedScheduleCount: rows.length, assignedSlotCount: new Set(rows.map(row => row.slotId)).size, draftId } };
       await saveIdempotencyRecord({ identity, requestHash, responseStatus: 201, responseBody }, tx);
       return { responseStatus: 201, responseBody, replayed: false };

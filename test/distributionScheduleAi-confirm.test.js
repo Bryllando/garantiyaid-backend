@@ -57,7 +57,8 @@ test('preview calls the model with anonymous input and returns an editable draft
     assert.equal(this._client.baseURL, 'https://integrate.api.nvidia.com/v1');
     assert.equal(this._client.apiKey, env.nvidiaApiKey);
     assert.equal(body.model, 'mistralai/mistral-large-4-1t-a52b');
-    assert.equal(body.reasoning_effort, 'high');
+    assert.equal(body.reasoning_effort, undefined);
+    assert.equal(this._client.timeout, 12_000);
     assert.equal(body.reasoning, undefined);
     assert.equal(JSON.stringify(body.messages).includes('Private person'), false);
     assert.equal(JSON.stringify(body.messages).includes('area-1'), false);
@@ -65,6 +66,7 @@ test('preview calls the model with anonymous input and returns an editable draft
   });
   const result = await new Promise((resolve, reject) => previewAiDistributionSchedule({ ...req, validatedBody: {} }, { status(code) { this.code = code; return this; }, json(body) { resolve({ status: this.code, ...body }); } }, reject));
   assert.equal(result.status, 200);
+  assert.equal(result.data.source, 'AI');
   assert.equal(result.data.allocations.length, 2);
   assert.deepEqual(result.data.allocations[0].eligibleSlotIds, ['slot-1', 'slot-2']);
   assert.equal(result.data.slots[0].occupied, 0);
@@ -72,6 +74,22 @@ test('preview calls the model with anonymous input and returns an editable draft
   req.validatedBody.draftId = result.data.draftId;
   req.validatedBody.assignments = result.data.assignments;
   assert.equal((await invoke(req)).data.generatedScheduleCount, 2);
+});
+
+test('provider errors return a reviewable draft saved with available-slot attribution only after confirmation', async t => {
+  const req = await fixture();
+  const previousKey = env.nvidiaApiKey;
+  env.nvidiaApiKey = 'synthetic-test-key';
+  t.after(() => { env.nvidiaApiKey = previousKey; });
+  t.mock.method(Completions.prototype, 'create', async () => { throw { status: 503 }; });
+  const result = await new Promise((resolve, reject) => previewAiDistributionSchedule({ ...req, validatedBody: {} }, { status(code) { this.code = code; return this; }, json(body) { resolve({ status: this.code, ...body }); } }, reject));
+  assert.equal(result.status, 200);
+  assert.equal(result.data.source, 'AVAILABLE_SLOTS');
+  assert.equal(state.schedules.length, 0);
+  const { draftId, assignments } = result.data;
+  assert.equal((await invoke({ ...req, validatedBody: { draftId, assignments, confirmed: true } })).data.generatedScheduleCount, 2);
+  assert.ok(state.schedules.every(row => row.assignedByAi === false));
+  assert.ok(state.audits.every(row => row.details.assignmentSource === 'AVAILABLE_SLOTS_DRAFT'));
 });
 
 test('only Admin and Barangay can request and confirm AI drafts', () => {

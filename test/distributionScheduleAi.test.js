@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aiScheduleConfirmSchema, buildAiScheduleProblem, expandAiSuggestion, scheduleDraftSlots, suggestAiSchedule, validateDraftAssignments } from '../src/modules/distributions/distributionScheduleAi.service.js';
+import { aiScheduleConfirmSchema, buildAiScheduleProblem, expandAiSuggestion, scheduleDraftSlots, suggestAiSchedule, suggestScheduleDraft, validateDraftAssignments } from '../src/modules/distributions/distributionScheduleAi.service.js';
 
 const allocations = [
   { allocationId: 'a', beneficiary: { firstName: 'PRIVATE PERSON', phone: 'PRIVATE PHONE', sitioPurok: 'Riverside' } },
@@ -86,4 +86,16 @@ test('tool proposals reject truncated, malformed, unsolicited and multiple calls
     change(result);
     await assert.rejects(suggestAiSchedule(problem, { client: client(result) }), { code: 'AI_SCHEDULE_INVALID_RESPONSE' });
   }
+});
+
+test('an unavailable provider leaves a valid draft even when an earlier assignment has to move', async () => {
+  const people = ['A', 'B', 'C'].map(name => ({ allocationId: name, beneficiary: { sitioPurok: name } }));
+  const sessions = [['A', 'C'], ['B', 'C'], ['A', 'B']].map((serviceAreas, index) => ({ slotId: `slot-${index + 1}`, serviceAreas, capacity: 2, occupied: 1 }));
+  const result = await suggestScheduleDraft(buildAiScheduleProblem(people, sessions), { client: client({ choices: [] }) });
+  assert.equal(result.source, 'AVAILABLE_SLOTS');
+  assert.equal(result.model, null);
+  assert.deepEqual(result.assignments, [{ allocationId: 'C', slotId: 'slot-1' }, { allocationId: 'B', slotId: 'slot-2' }, { allocationId: 'A', slotId: 'slot-3' }]);
+  await assert.rejects(suggestScheduleDraft(buildAiScheduleProblem(people, [sessions[0], sessions[1], { ...sessions[2], serviceAreas: ['Outside'] }]), { apiKey: '' }), {
+    code: 'INSUFFICIENT_DISTRIBUTION_SERVICE_AREA_CAPACITY',
+  });
 });
