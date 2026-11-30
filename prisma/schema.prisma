@@ -627,7 +627,8 @@ model Enrollment {
   enrollmentId        String           @id @default(uuid()) @map("enrollment_id") @db.Uuid
   beneficiaryId       String           @map("beneficiary_id") @db.Uuid
   programId           String           @map("program_id") @db.Uuid
-  submittedById       String           @map("submitted_by") @db.Uuid
+  submittedById       String?          @map("submitted_by") @db.Uuid
+  submittedFromMobile Boolean         @default(false) @map("submitted_from_mobile")
   enrollmentDate      DateTime         @default(now()) @map("enrollment_date") @db.Date
   status              EnrollmentStatus @default(PENDING)
   reviewedById        String?          @map("reviewed_by") @db.Uuid
@@ -639,7 +640,7 @@ model Enrollment {
 
   beneficiary Beneficiary              @relation(fields: [beneficiaryId], references: [beneficiaryId])
   program     Program                  @relation(fields: [programId], references: [programId])
-  submittedBy User                     @relation("EnrollmentSubmitter", fields: [submittedById], references: [userId])
+  submittedBy User?                    @relation("EnrollmentSubmitter", fields: [submittedById], references: [userId], onDelete: Restrict)
   reviewedBy  User?                    @relation("EnrollmentReviewer", fields: [reviewedById], references: [userId])
   allocations DistributionAllocation[]
 

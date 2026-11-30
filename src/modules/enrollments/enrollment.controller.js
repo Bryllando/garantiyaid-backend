@@ -386,6 +386,7 @@ export const resubmitEnrollment = asyncHandler(async (req, res) => {
       data: {
         status: "PENDING",
         submittedById: req.auth.userId,
+        submittedFromMobile: false,
         reviewedById: null,
         reviewedAt: null,
         reviewNotes: null,

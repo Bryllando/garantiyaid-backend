@@ -25,7 +25,8 @@ function mobileDocument(document) {
 
 export const listMobileDocumentRequirements = asyncHandler(async (req, res) => {
   const { page, pageSize } = req.validatedQuery;
-  const where = { OR: [{ status: "ACTIVE" }, { status: "CLOSED", enrollments: { some: { beneficiaryId: req.mobileSession.account.beneficiaryId } } }] };
+  const { beneficiaryId } = req.mobileSession.account;
+  const where = { OR: [{ status: "ACTIVE" }, ...(beneficiaryId ? [{ status: "CLOSED", enrollments: { some: { beneficiaryId } } }] : [])] };
   const result = await prisma.$transaction(async tx => {
     const total = await tx.program.count({ where });
     const programs = await tx.program.findMany({ where, select: { programId: true, programCode: true, programName: true,

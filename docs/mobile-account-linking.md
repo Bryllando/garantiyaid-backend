@@ -1,6 +1,6 @@
 # Beneficiary mobile account linking
 
-One person has one canonical `Beneficiary.beneficiaryId`. A mobile login is a separate identity, linked only after staff verify account ownership and supporting records. Staff reuse the existing beneficiary record or register one during review. Both paths leave enrollment and biometric or claim verification to their existing workflows.
+One person has one canonical `Beneficiary.beneficiaryId`. A mobile login is a separate identity, linked only after staff verify account ownership and supporting records. Staff reuse the existing beneficiary record or register one during review. Enrollment approval and claim verification still follow the staff workflows.
 
 ## Staff workflow
 
@@ -31,9 +31,10 @@ The opt-in HTTP acceptance test `test/mobileClaims.integration.test.js` uses a d
 
 The shared API accepts complete evidence packages before linking. After applying the mobile intake migration, an OTP-authenticated mobile client can call `GET /api/v1/mobile/intakes` to see its own submissions and correction targets. Submit or resubmit with `POST /api/v1/mobile/intakes` using multipart form data. Include a JSON `submission` field and one `documents` file per entry in its `documents` array, in the same order. Upload limits are six documents at 5 MiB each. Document entries use the existing `documentType` and optional `documentName` fields.
 
-- `REGISTRATION` uses `details` with the standard beneficiary registration fields, `photoIdIndex` identifying the JPEG or PNG ID document, `consentVersion: "mobile-intake-selfie-v1"`, and `consentGiven: true`. Include a live `selfie` JPEG or PNG file. The staff inbox uses the existing account request ID.
+- `REGISTRATION` uses `details` with the standard beneficiary registration fields, `photoIdIndex` identifying the JPEG or PNG ID document, `consentVersion: "mobile-intake-selfie-v1"`, and `consentGiven: true`. Include a live `selfie` JPEG or PNG file. The staff inbox uses the existing account request ID. Optionally include `programId` from `GET /api/v1/mobile/beneficiaries/me/document-requirements`. When staff link the record, the API attaches the files and submits a pending enrollment if its document requirements are met. If files are missing or applications have closed, the intake records the reason and the account link can still finish.
 - `BURIAL` uses a stable client-generated UUID `intakeId` and `details` with `deceasedName`, `deathDate` (YYYY-MM-DD), `relationship`, and `purpose`. The living applicant uses their own OTP session. Staff can prepare a draft referral or attach the files to a matching editable referral after the applicant is linked.
 - To answer a correction, include the revision from `GET /api/v1/mobile/intakes` and send the corrected package. An unchanged retry of a submitted package returns its existing state. A completed request retains its review history.
+- Linked beneficiaries can add missing files to their supporting documents and send `{ programId }` to `POST /api/v1/mobile/beneficiaries/me/enrollments`. A repeated submission for the same program returns the existing enrollment. A case returned for correction goes back to pending review when the submitted files meet its requirements.
 
 The consent screen must disclose the comparison of the live selfie to the photo ID or a trusted reference already associated with the selected beneficiary. It must also disclose that authorized System Administrators can privately preview the selfie for up to 24 hours. The new routes depend on the configured field encryption key and private document storage. Raw selfies are encrypted in the database and are cleared when staff resolve the submission or the preview expires.
 

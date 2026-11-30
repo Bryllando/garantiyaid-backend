@@ -17,6 +17,7 @@ export const enrollmentSelect = {
   beneficiaryId: true,
   programId: true,
   submittedById: true,
+  submittedFromMobile: true,
   enrollmentDate: true,
   status: true,
   reviewedById: true,

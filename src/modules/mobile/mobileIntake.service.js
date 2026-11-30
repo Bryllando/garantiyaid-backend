@@ -16,6 +16,7 @@ import { beneficiaryDocumentMetadataSchema } from "../documents/beneficiaryDocum
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { lockMobileSession } from "./mobile.service.js";
+import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
 
 const day = 24 * 60 * 60 * 1000;
 const imageTypes = ["image/jpeg", "image/png"];
@@ -28,7 +29,7 @@ const burialDetails = createBurialSchema.pick({ deceasedName: true, deathDate: t
 const receiptOffice = createBurialSchema.pick({ receivingOffice: true, receivingAddress: true, sendingOffice: true, signatoryName: true, signatoryPosition: true });
 const intakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("REGISTRATION"), revision: revision.optional(), details: createBeneficiarySchema,
-    documents, photoIdIndex: z.int().min(0).max(5), consentVersion: z.literal("mobile-intake-selfie-v1"), consentGiven: z.literal(true) }).strict(),
+    programId: z.uuid().optional(), documents, photoIdIndex: z.int().min(0).max(5), consentVersion: z.literal("mobile-intake-selfie-v1"), consentGiven: z.literal(true) }).strict(),
   z.object({ kind: z.literal("BURIAL"), intakeId: z.uuid(), revision: revision.optional(), details: burialDetails, documents }).strict(),
 ]);
 export const intakeCorrectionSchema = z.object({ note: z.string().trim().min(5).max(2000), targets: z.array(z.string().trim().min(1).max(100)).max(20).default([]) }).strict();
@@ -95,7 +96,8 @@ export async function submitMobileIntake(session, raw, uploads) {
         faceCheck = { result: "NOT_CHECKED", source: "PHOTO_ID" };
       } finally { buffer.fill(0); }
     }
-    const fingerprint = idempotencyRequestHash({ kind: input.kind, details, documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
+    const fingerprint = idempotencyRequestHash({ kind: input.kind, details, ...(input.programId ? { programId: input.programId } : {}),
+      documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
     const outcome = await prisma.$transaction(async tx => {
       const account = await lockMobileSession(tx, session);
       if (account.link.accountId !== accountId || (!registration && intakeId === accountId)) throw conflict();
@@ -112,6 +114,10 @@ export async function submitMobileIntake(session, raw, uploads) {
         const changed = await tx.mobileBeneficiaryAccount.updateMany({ where: { accountId, revision: account.link.revision, status: { not: "LINKED" } },
           data: { firstName, middleName: middleName ?? null, lastName, birthDate, status: "PENDING", reviewNote: null, revision: { increment: 1 } } });
         if (changed.count !== 1) throw conflict();
+        if (input.programId) {
+          const { programId, programCode, programName } = await getMobileApplicationProgram(tx, input.programId);
+          details.program = { programId, programCode, programName };
+        }
       }
       const values = { details, files, fingerprint, faceCheck, selfie, selfieExpiresAt, status: "SUBMITTED", correction: {}, submittedAt: new Date() };
       let intake;
@@ -227,7 +233,7 @@ async function attachIntakeFiles(tx, intake, beneficiaryId) {
   return attachments;
 }
 
-export async function finishIntake(tx, intake, status, correction = {}, referralId) {
+export async function finishIntake(tx, intake, status, correction = {}, referralId, details) {
   if (status === "CORRECTION") {
     const allowedTargets = new Set([...Object.keys(intake.details), ...intake.files.map(file => file.fileId)]);
     if (intake.kind === "REGISTRATION") allowedTargets.add("selfie");
@@ -236,13 +242,25 @@ export async function finishIntake(tx, intake, status, correction = {}, referral
     }
   }
   const changed = await tx.mobileIntake.updateMany({ where: { intakeId: intake.intakeId, revision: intake.revision, status: "SUBMITTED" },
-    data: { status, correction, referralId, selfie: null, selfieExpiresAt: null, revision: { increment: 1 } } });
+    data: { status, correction, referralId, details, selfie: null, selfieExpiresAt: null, revision: { increment: 1 } } });
   if (changed.count !== 1) throw conflict();
 }
 
 export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
   await attachIntakeFiles(tx, intake, beneficiaryId);
-  await finishIntake(tx, intake, "COMPLETED");
+  const program = intake.details.program;
+  let details;
+  if (program) {
+    let application;
+    try {
+      application = await submitBeneficiaryEnrollment(tx, beneficiaryId, program.programId);
+    } catch (error) {
+      if (!(error instanceof AppError) || (!error.code.startsWith("PROGRAM_") && error.code !== "MISSING_REQUIRED_DOCUMENTS")) throw error;
+      application = { status: error.code, message: error.message };
+    }
+    details = { ...intake.details, program: { ...program, application } };
+  }
+  await finishIntake(tx, intake, "COMPLETED", {}, undefined, details);
 }
 
 export async function reviewBurialIntake(intakeId, staff, input) {

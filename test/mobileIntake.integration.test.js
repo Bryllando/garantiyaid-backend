@@ -31,7 +31,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   db.searchParams.set("schema", schema);
   db.searchParams.set("options", `-c search_path=${schema}`);
   Object.assign(process.env, { DATABASE_URL: db.href, NODE_ENV: "test", UPLOAD_ROOT: uploadRoot,
-    FIELD_ENCRYPTION_KEY: "01".repeat(32), MOBILE_AUTH_MODE: "DEVELOPMENT", MOBILE_AUTH_SECRET: "fixture secret used only by this mobile intake test" });
+    DEV_QUICK_LOGIN_ENABLED: "false", FIELD_ENCRYPTION_KEY: "01".repeat(32), MOBILE_AUTH_MODE: "DEVELOPMENT", MOBILE_AUTH_SECRET: "fixture secret used only by this mobile intake test" });
   const migration = spawnSync(process.execPath, ["node_modules/prisma/build/index.js", "migrate", "deploy"], { encoding: "utf8", timeout: 60_000 });
   assert.equal(migration.status, 0, migration.stderr);
   const { TransactionPrismaPg } = await import("../src/lib/transactionPgAdapter.js");
@@ -70,6 +70,10 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const admin = await staff("SYSTEM_ADMIN", barangayId, "fixture_admin");
   const facilitator = await staff("BARANGAY_FACILITATOR", barangayId, "fixture_worker");
   const outsider = await staff("BARANGAY_FACILITATOR", barangays[1].barangayId, "fixture_other");
+  const programData = { programType: "CASH_ASSISTANCE", grantAmount: 1000, budgetAmount: 10000, status: "ACTIVE", createdById: admin.user.userId,
+    criteria: { create: { criterionName: "Adult applicant", fieldName: "AGE", operator: "GREATER_THAN_OR_EQUAL", expectedValue: 18 } } };
+  const { programId } = await prisma.program.create({ data: { ...programData, programName: "Fixture application", programCode: "INTAKE", requiredDocumentTypes: ["VALID_ID"] } });
+  const { programId: secondProgramId } = await prisma.program.create({ data: { ...programData, programName: "Fixture named requirement", programCode: "NAMED", requiredDocumentTypes: ["OTHER"], otherRequiredDocumentNames: ["Certificate of residency"] } });
   const person = { firstName: "Ana", lastName: "Fixture", birthDate: "1990-01-12", barangayId, sex: "FEMALE", address: "Synthetic address" };
   const contactNumber = "+639170000001";
   const registration = await request("/mobile/auth/register", null, { ...person, contactNumber, sex: "female" });
@@ -85,7 +89,11 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     if (details.kind === "REGISTRATION") form.append("selfie", image, "selfie.jpg");
     return request("/mobile/intakes", mobile, form);
   }
-  const intakeInput = { kind: "REGISTRATION", details: person, documents: [{ documentType: "VALID_ID" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true };
+  const programCatalog = await request("/mobile/beneficiaries/me/document-requirements", mobile);
+  assert.ok(programCatalog.data.programs.some(program => program.id === programId), JSON.stringify(programCatalog.error));
+  const applicationPath = "/mobile/beneficiaries/me/enrollments";
+  assert.equal((await request(applicationPath, mobile, { programId })).error.code, "LINK_REQUIRED");
+  const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true };
   const submitted = await submit(intakeInput);
   assert.equal(submitted.status, 200, JSON.stringify(submitted.error));
   const { intakeId, files } = submitted.data.intake;
@@ -93,6 +101,8 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const decision = `/mobile-account-requests/${intakeId}/decision`;
   assert.equal(await prisma.beneficiary.count(), 0);
   assert.equal(await prisma.beneficiaryDocument.count(), 0);
+  assert.equal(await prisma.enrollment.count(), 0);
+  assert.equal(submitted.data.intake.details.program.programId, programId);
   assert.equal((await submit(intakeInput)).data.intake.revision, 1);
   assert.equal((await request("/mobile-account-requests/summary", facilitator.token)).data.pendingCount, 1);
   const notices = (await request("/staff-notifications", facilitator.token)).data;
@@ -121,6 +131,37 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const receipts = await Promise.all([1, 2].map(() => request(decision, admin.token, { ...approval, intakeRevision: match.data.revision })));
   assert.deepEqual(receipts.map(item => item.status).sort(), [200, 409]);
   assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId } }), 1);
+  const application = await prisma.enrollment.findUniqueOrThrow({ where: { beneficiaryId_programId: { beneficiaryId, programId } } });
+  assert.equal(application.status, "PENDING");
+  assert.equal(application.submittedFromMobile, true);
+  assert.equal(application.submittedById, null);
+  const retry = await request(applicationPath, mobile, { programId });
+  assert.equal(retry.data?.enrollmentId, application.enrollmentId, JSON.stringify(retry.error));
+  assert.equal(await prisma.enrollment.count({ where: { beneficiaryId } }), 1);
+  const enrollmentReview = await request(`/enrollments/${application.enrollmentId}`, admin.token);
+  assert.equal(enrollmentReview.data?.enrollment.submittedFromMobile, true, JSON.stringify(enrollmentReview.error));
+  const visibleDocuments = await request(`/beneficiaries/${beneficiaryId}/documents`, facilitator.token);
+  assert.equal(visibleDocuments.data?.documents[0].uploadedByBeneficiaryId, beneficiaryId, JSON.stringify(visibleDocuments.error));
+
+  const reviewPath = `/enrollments/${application.enrollmentId}`;
+  const started = await request(`${reviewPath}/start-review`, admin.token, {});
+  assert.equal(started.status, 200, JSON.stringify(started.error));
+  const correction = await request(`${reviewPath}/request-correction`, admin.token, { reason: "Confirm the applicant's supporting details." });
+  assert.equal(correction.status, 200, JSON.stringify(correction.error));
+  const staffResubmitted = await request(`${reviewPath}/resubmit`, facilitator.token, {});
+  assert.equal(staffResubmitted.data?.enrollment.submittedFromMobile, false, JSON.stringify(staffResubmitted.error));
+  assert.equal(staffResubmitted.data?.enrollment.submittedById, facilitator.user.userId);
+
+  const missing = await request(applicationPath, mobile, { programId: secondProgramId });
+  assert.equal(missing.error?.code, "MISSING_REQUIRED_DOCUMENTS");
+  const fileUpload = new FormData();
+  fileUpload.append("documentType", "OTHER");
+  fileUpload.append("documentName", "Certificate of residency");
+  fileUpload.append("file", image, "residency.jpg");
+  const upload = await request("/mobile/beneficiaries/me/documents", mobile, fileUpload);
+  assert.equal(upload.status, 201, JSON.stringify(upload.error));
+  const secondApplication = await request(applicationPath, mobile, { programId: secondProgramId });
+  assert.equal(secondApplication.data?.status, "PENDING", JSON.stringify(secondApplication.error));
   assert.equal((await request(`${route}/selfie`, admin.token)).status, 410);
   assert.equal((await request("/mobile/intakes", mobile)).data.intakes[0].status, "COMPLETED");
 

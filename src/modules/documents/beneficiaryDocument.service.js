@@ -27,6 +27,7 @@ export const beneficiaryDocumentSelect = {
       role: true,
     },
   },
+  uploadedByBeneficiaryId: true,
   reviewedBy: {
     select: {
       userId: true,

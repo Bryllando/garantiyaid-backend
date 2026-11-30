@@ -26,6 +26,7 @@ import { uploadBiometricCapture } from "../biometrics/biometric.upload.js";
 import { submitIdentity } from "./mobileIdentity.service.js";
 import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
 import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
+import { submitMobileEnrollment } from "./mobileEnrollment.service.js";
 
 const mobileRoutes = Router();
 mobileRoutes.use((_req,res,next) => { res.set("Cache-Control","private, no-store"); next(); });
@@ -61,6 +62,7 @@ mobileRoutes.post("/intakes", biometricRateLimiter, uploadMobileIntakeFiles, asy
 mobileRoutes.get("/beneficiaries/me", (req, res) => {
   res.json({ success: true, data: mobileProfile(req.mobileSession.account) });
 });
+mobileRoutes.get("/beneficiaries/me/document-requirements", validateQuery(mobileDocumentRequirementQuerySchema), listMobileDocumentRequirements);
 mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
   if (req.method === "PATCH" && req.path === "/") return next();
   if (!req.mobileSession.account.beneficiaryId) return res.status(409).json({ success: false, error: { code: "LINK_REQUIRED", message: "Your barangay must link your account to its beneficiary record first." } });
@@ -72,6 +74,9 @@ mobileRoutes.post("/beneficiaries/me/identity", biometricRateLimiter, uploadBiom
   }));
 mobileRoutes.get("/beneficiaries/me/overview", asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileOverview(req.mobileSession) });
+}));
+mobileRoutes.post("/beneficiaries/me/enrollments", validateBody(z.object({ programId: z.uuid() }).strict()), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await submitMobileEnrollment(req.mobileSession, req.validatedBody.programId) });
 }));
 mobileRoutes.get("/beneficiaries/me/wallet", asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileWallet(req.mobileSession) });
@@ -107,7 +112,6 @@ mobileRoutes.post("/beneficiaries/me/claim-pass", mobileAuthenticationRateLimite
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await issueMobileClaimPass(req.mobileSession) });
 }));
 mobileRoutes.get("/beneficiaries/me/documents", listMobileDocuments);
-mobileRoutes.get("/beneficiaries/me/document-requirements", validateQuery(mobileDocumentRequirementQuerySchema), listMobileDocumentRequirements);
 mobileRoutes.post("/beneficiaries/me/documents", uploadBeneficiaryDocument, uploadMobileDocument);
 mobileRoutes.post("/beneficiaries/me/documents/:documentId/replacement", validateParams(beneficiaryDocumentParamsSchema.pick({ documentId: true })), uploadBeneficiaryDocument, uploadMobileDocument);
 mobileRoutes.get("/beneficiaries/me/documents/:documentId/content", validateParams(beneficiaryDocumentParamsSchema.pick({ documentId: true })), downloadMobileDocument);
