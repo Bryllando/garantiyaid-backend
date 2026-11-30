@@ -27,6 +27,8 @@ import { submitIdentity } from "./mobileIdentity.service.js";
 import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
 import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
 import { submitMobileEnrollment } from "./mobileEnrollment.service.js";
+import { loginMobileWithPassword, requestMobilePasswordReset, resetMobilePassword, setMobilePassword } from "./mobilePassword.service.js";
+import { mobilePasswordChangeSchema, mobilePasswordLoginSchema, mobilePasswordResetRequestSchema, mobilePasswordResetSchema } from "./mobile.schemas.js";
 
 const mobileRoutes = Router();
 mobileRoutes.use((_req,res,next) => { res.set("Cache-Control","private, no-store"); next(); });
@@ -48,6 +50,15 @@ mobileRoutes.post("/auth/otp/request", mobileAuthenticationRateLimiter, validate
 mobileRoutes.post("/auth/otp/verify", mobileAuthenticationRateLimiter, validateBody(mobileOtpVerificationSchema), asyncHandler(async (req, res) => {
   res.json({ success: true, data: await verifyMobileOtp(req.validatedBody) });
 }));
+mobileRoutes.post("/auth/password/login", mobileAuthenticationRateLimiter, validateBody(mobilePasswordLoginSchema), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await loginMobileWithPassword(req.validatedBody) });
+}));
+mobileRoutes.post("/auth/password/reset/request", mobileAuthenticationRateLimiter, validateBody(mobilePasswordResetRequestSchema), asyncHandler(async (req, res) => {
+  res.status(202).json({ success: true, data: await requestMobilePasswordReset(req.validatedBody) });
+}));
+mobileRoutes.post("/auth/password/reset", mobileAuthenticationRateLimiter, validateBody(mobilePasswordResetSchema), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await resetMobilePassword(req.validatedBody) });
+}));
 
 mobileRoutes.use(["/beneficiaries/me", "/auth/logout", "/intakes"], asyncHandler(async (req, _res, next) => {
   req.mobileSession = await authenticateMobile(req.get("authorization"));
@@ -63,6 +74,10 @@ mobileRoutes.get("/beneficiaries/me", (req, res) => {
   res.json({ success: true, data: mobileProfile(req.mobileSession.account) });
 });
 mobileRoutes.get("/beneficiaries/me/document-requirements", validateQuery(mobileDocumentRequirementQuerySchema), listMobileDocumentRequirements);
+// A password can be set before the office links the account.
+mobileRoutes.put("/beneficiaries/me/password", mobileAuthenticationRateLimiter, validateBody(mobilePasswordChangeSchema), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await setMobilePassword(req.mobileSession, req.validatedBody) });
+}));
 mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
   if (req.method === "PATCH" && req.path === "/") return next();
   if (!req.mobileSession.account.beneficiaryId) return res.status(409).json({ success: false, error: { code: "LINK_REQUIRED", message: "Your barangay must link your account to its beneficiary record first." } });

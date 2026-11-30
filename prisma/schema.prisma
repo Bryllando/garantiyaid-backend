@@ -525,6 +525,10 @@ model BeneficiaryMobileAccount {
   registration Json
   contactNumber String    @unique @map("contact_number") @db.VarChar(20)
   verifiedAt    DateTime? @map("verified_at") @db.Timestamptz(6)
+  /// bcrypt hash of the optional sign-in password; codes texted to the number still work without one.
+  passwordHash           String?   @map("password_hash") @db.VarChar(100)
+  failedPasswordAttempts Int       @default(0) @map("failed_password_attempts")
+  passwordLockedUntil    DateTime? @map("password_locked_until") @db.Timestamptz(6)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 

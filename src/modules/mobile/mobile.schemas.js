@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { optionalPhilippineMobileSchema } from "../../lib/philippine-mobile.js";
+import { bcryptCompatiblePassword } from "../auth/password.schemas.js";
 import { createBeneficiarySchema } from "../beneficiaries/beneficiary.schemas.js";
 import { chatbotMessageSchema } from "../chatbot/chatbot.schemas.js";
 
@@ -28,6 +29,13 @@ export const mobileRegistrationSchema = createBeneficiarySchema.pick({ birthDate
 }).strict();
 
 export const mobileOtpRequestSchema = z.object({ contactNumber, purpose }).strict();
+const newPassword = bcryptCompatiblePassword.min(8).regex(/\p{L}/u, "Use at least one letter.").regex(/\d/, "Use at least one number.");
+export const mobilePasswordLoginSchema = z.object({ contactNumber, password: bcryptCompatiblePassword.min(1) }).strict();
+// keepFaceLoginDeviceId is sent by the app for its other server and ignored here.
+export const mobilePasswordChangeSchema = z.object({ currentPassword: bcryptCompatiblePassword.min(1).optional(), newPassword,
+  keepFaceLoginDeviceId: z.string().max(200).optional() }).strict();
+export const mobilePasswordResetRequestSchema = z.object({ contactNumber }).strict();
+export const mobilePasswordResetSchema = z.object({ contactNumber, code: z.string().regex(/^\d{6}$/), newPassword }).strict();
 export const mobileNotificationParamsSchema = z.object({ notificationId: z.uuid() }).strict();
 export const mobileNotificationPreferencesSchema = z.object({
   enrollmentUpdates: z.boolean(), scheduleUpdates: z.boolean(), claimUpdates: z.boolean(),

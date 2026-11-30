@@ -4,7 +4,7 @@ function withinBcryptByteLimit(value) {
   return Buffer.byteLength(value, "utf8") <= 72;
 }
 
-const bcryptCompatiblePassword = z.string().max(128).refine(
+export const bcryptCompatiblePassword = z.string().max(128).refine(
   withinBcryptByteLimit,
   "Password must not exceed bcrypt's 72-byte UTF-8 limit.",
 );

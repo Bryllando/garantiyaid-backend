@@ -33,6 +33,7 @@ export function mobileProfile(account) {
     linkStatus: account.link?.status ?? "PENDING", linkNote: account.link?.reviewNote ?? null,
     identityStatus: account.link?.identityStatus ?? "REQUIRED", identityNote: account.link?.identityNote ?? null,
     isVerified: account.link?.identityStatus === "APPROVED", phoneVerified: Boolean(account.verifiedAt),
+    hasPassword: Boolean(account.passwordHash),
     status: (person.status ?? "PENDING").toLowerCase(),
   };
 }
@@ -132,7 +133,7 @@ async function findAccount(contactNumber) {
 
 function assertPurpose(account, purpose) {
   assertActive(account);
-  if (purpose === "login" && !account.verifiedAt) throw new AppError(403, "ACCOUNT_NOT_VERIFIED", "Verify your phone before signing in.");
+  if (["login", "reset"].includes(purpose) && !account.verifiedAt) throw new AppError(403, "ACCOUNT_NOT_VERIFIED", "Verify your phone before signing in.");
   if (purpose === "register" && account.verifiedAt) throw new AppError(409, "ACCOUNT_ALREADY_VERIFIED", "This account is already verified. Sign in instead.");
 }
 
@@ -146,24 +147,43 @@ export async function requestMobileOtp({ contactNumber, purpose }) {
   return deliverChallenge(contactNumber, challenge);
 }
 
+/**
+ * Checks and consumes the latest code for this purpose. Returns false for a wrong code; the caller must then return
+ * from its transaction and throw after commit, so the failed attempt is not rolled back.
+ */
+export async function consumeMobileOtp(tx, accountId, purpose, code) {
+  const challenge = await tx.beneficiaryMobileOtp.findFirst({ where: { accountId, purpose, consumedAt: null }, orderBy: { createdAt: "desc" } });
+  if (!challenge || challenge.expiresAt <= new Date() || challenge.deliveryMode !== env.mobileAuthMode) throw new AppError(400, "OTP_EXPIRED", "This code has expired. Request a new one.");
+  if (!challenge.deliveryAcceptedAt) throw new AppError(409, "OTP_NOT_READY", "Your code is still being prepared. Wait a moment and try again.");
+  if (challenge.attemptsRemaining <= 0) throw new AppError(429, "OTP_ATTEMPTS_EXCEEDED", "Request a new code and try again.");
+  const candidate = Buffer.from(hashMobileSecret(`otp:${challenge.challengeId}:${code}`), "hex");
+  const stored = Buffer.from(challenge.codeHash, "hex");
+  if (candidate.length !== stored.length || !timingSafeEqual(candidate, stored)) {
+    await tx.beneficiaryMobileOtp.update({ where: { challengeId: challenge.challengeId }, data: { attemptsRemaining: { decrement: 1 } } });
+    return false;
+  }
+  await tx.beneficiaryMobileOtp.update({ where: { challengeId: challenge.challengeId }, data: { consumedAt: new Date() } });
+  return true;
+}
+
+/** Starts a seven-day session for a verified account, as a code or password sign-in does. */
+export async function issueMobileSession(tx, account, action) {
+  const token = `gya_mobile_${randomBytes(32).toString("base64url")}`;
+  const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS);
+  await tx.beneficiaryMobileSession.create({ data: { accountId: account.accountId, tokenHash: hashMobileSecret(`session:${token}`), authMode: env.mobileAuthMode, expiresAt } });
+  await audit(tx, account, action);
+  return { accessToken: token, tokenType: "Bearer", expiresAt: expiresAt.toISOString(), beneficiary: mobileProfile(account) };
+}
+
+export { assertPurpose as assertMobileOtpPurpose, findAccount as findMobileAccount, lockedAccount as lockMobileAccount, requireMobileAuth };
+
 export async function verifyMobileOtp({ contactNumber, purpose, code }) {
   const { accountId } = await findAccount(contactNumber);
   const result = await prisma.$transaction(async (tx) => {
     const account = await lockedAccount(tx, accountId);
     assertPurpose(account, purpose);
-    const challenge = await tx.beneficiaryMobileOtp.findFirst({ where: { accountId, purpose, consumedAt: null }, orderBy: { createdAt: "desc" } });
-    if (!challenge || challenge.expiresAt <= new Date() || challenge.deliveryMode !== env.mobileAuthMode) throw new AppError(400, "OTP_EXPIRED", "This code has expired. Request a new one.");
-    if (!challenge.deliveryAcceptedAt) throw new AppError(409, "OTP_NOT_READY", "Your code is still being prepared. Wait a moment and try again.");
-    if (challenge.attemptsRemaining <= 0) throw new AppError(429, "OTP_ATTEMPTS_EXCEEDED", "Request a new code and try again.");
-    const candidate = Buffer.from(hashMobileSecret(`otp:${challenge.challengeId}:${code}`), "hex");
-    const stored = Buffer.from(challenge.codeHash, "hex");
-    if (candidate.length !== stored.length || !timingSafeEqual(candidate, stored)) {
-      await tx.beneficiaryMobileOtp.update({ where: { challengeId: challenge.challengeId }, data: { attemptsRemaining: { decrement: 1 } } });
-      // Return then throw after commit so the failed attempt is not rolled back.
-      return { error: true };
-    }
+    if (!await consumeMobileOtp(tx, accountId, purpose, code)) return { error: true };
     const now = new Date();
-    await tx.beneficiaryMobileOtp.update({ where: { challengeId: challenge.challengeId }, data: { consumedAt: now } });
     if (purpose === "register") {
       const { firstName, middleName, lastName, birthDate, barangayId } = account.registration;
       account.link = await tx.mobileBeneficiaryAccount.create({ data: {
@@ -173,11 +193,7 @@ export async function verifyMobileOtp({ contactNumber, purpose, code }) {
       account.verifiedAt = now;
       await audit(tx, account, "MOBILE_LINK_REQUESTED");
     }
-    const token = `gya_mobile_${randomBytes(32).toString("base64url")}`;
-    const expiresAt = new Date(now.getTime() + SESSION_LIFETIME_MS);
-    await tx.beneficiaryMobileSession.create({ data: { accountId, tokenHash: hashMobileSecret(`session:${token}`), authMode: env.mobileAuthMode, expiresAt } });
-    await audit(tx, account, "MOBILE_PHONE_AUTHENTICATED");
-    return { accessToken: token, tokenType: "Bearer", expiresAt: expiresAt.toISOString(), beneficiary: mobileProfile(account) };
+    return issueMobileSession(tx, account, "MOBILE_PHONE_AUTHENTICATED");
   });
   if (result.error) throw new AppError(400, "OTP_INCORRECT", "The verification code is incorrect.");
   return result;
