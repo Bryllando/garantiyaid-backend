@@ -7,7 +7,7 @@ One person has one canonical `Beneficiary.beneficiaryId`. A mobile login is a se
 Open **Beneficiaries → Mobile account requests** as Admin or Barangay Facilitator. A facilitator sees only their assigned barangay. DSWD can read the connection on the beneficiary record but cannot approve account links.
 
 1. Choose a request and compare its submitted name and birth date with the existing record. Search other spellings if necessary; imported beneficiaries are included.
-2. Confirm the person and account ownership against supporting evidence. A shared name or phone number alone is insufficient.
+2. Confirm the person and account ownership against supporting evidence. For accounts created by phone OTP, wait for the registration request with a photo ID and live selfie before linking. After linking, the photo ID and any submitted supporting files appear in the beneficiary record.
 3. Choose the correct record, select **Review account link**, confirm identity, and record the evidence checked. The database permits one linked account per beneficiary and one request per trusted mobile identity.
 4. If details are wrong, choose **Request correction** and write a reason. The mobile app reads that reason and resubmits the corrected request with its latest revision.
 5. If no beneficiary exists, choose **Register and link beneficiary**. Verify the submitted details, complete the registration fields, and record the evidence checked. The verified record and the link are saved together. Use account recovery for a person with an occupied link.

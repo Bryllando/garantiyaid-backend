@@ -81,11 +81,24 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const verify = await request("/mobile/auth/otp/verify", null, { contactNumber, purpose: "register", code: registration.data.developmentOtp });
   assert.equal(verify.status, 200, verify.error?.message);
   const mobile = verify.data.accessToken;
+  const waitingList = await request("/mobile-account-requests?status=PENDING", facilitator.token);
+  const [waiting] = waitingList.data.accounts;
+  assert.equal(waiting.awaitingEvidence, true);
+  assert.equal(Object.hasOwn(waiting, "phoneLogin"), false);
+  const decision = `/mobile-account-requests/${waiting.accountId}/decision`;
+  const staffVerification = { confirmedIdentity: true, note: "Synthetic identity reviewed." };
+  const earlyRegistration = await request(decision, facilitator.token, { ...staffVerification, decision: "REGISTER_AND_LINK", beneficiary: person, revision: waiting.revision });
+  assert.equal(earlyRegistration.error?.code, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED");
+  assert.equal(await prisma.beneficiary.count(), 0);
+  const { beneficiaryId } = await prisma.beneficiary.create({ data: { ...person, birthDate: new Date(person.birthDate) } });
+  const earlyLink = await request(decision, facilitator.token, { ...staffVerification, decision: "LINK", beneficiaryId, revision: waiting.revision });
+  assert.equal(earlyLink.error?.code, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED");
   const image = new Blob([Buffer.from([0xff, 0xd8, 0xff, ...Array(512).fill(1)])], { type: "image/jpeg" });
   function submit(details) {
     const form = new FormData();
     form.append("submission", JSON.stringify(details));
-    form.append("documents", image, "fixture.jpg");
+    const names = details.kind === "REGISTRATION" ? ["photo-id.jpg", "birth-certificate.jpg"] : ["fixture.jpg"];
+    for (const name of names) form.append("documents", image, name);
     if (details.kind === "REGISTRATION") form.append("selfie", image, "selfie.jpg");
     return request("/mobile/intakes", mobile, form);
   }
@@ -93,13 +106,13 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.ok(programCatalog.data.programs.some(program => program.id === programId), JSON.stringify(programCatalog.error));
   const applicationPath = "/mobile/beneficiaries/me/enrollments";
   assert.equal((await request(applicationPath, mobile, { programId })).error.code, "LINK_REQUIRED");
-  const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true };
+  const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }, { documentType: "BIRTH_CERTIFICATE" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true };
   const submitted = await submit(intakeInput);
   assert.equal(submitted.status, 200, JSON.stringify(submitted.error));
   const { intakeId, files } = submitted.data.intake;
+  assert.equal(intakeId, waiting.accountId);
   const route = `/mobile-account-requests/intakes/${intakeId}`;
-  const decision = `/mobile-account-requests/${intakeId}/decision`;
-  assert.equal(await prisma.beneficiary.count(), 0);
+  assert.equal(await prisma.beneficiary.count(), 1);
   assert.equal(await prisma.beneficiaryDocument.count(), 0);
   assert.equal(await prisma.enrollment.count(), 0);
   assert.equal(submitted.data.intake.details.program.programId, programId);
@@ -114,11 +127,11 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request(`${route}/selfie`, facilitator.token)).status, 403);
   assert.equal((await request(`${route}/selfie`, admin.token)).status, 200);
 
-  const { beneficiaryId } = await prisma.beneficiary.create({ data: { ...person, birthDate: new Date(person.birthDate) } });
   const { consentId } = await prisma.biometricConsent.create({ data: { beneficiaryId, recordedById: admin.user.userId, consentVersion: "fixture-v1", consentGiven: true, consentedAt: new Date(), retentionUntil: new Date(Date.now() + 60_000) } });
   await prisma.biometricData.create({ data: { beneficiaryId, consentId, enrolledById: admin.user.userId, insightfaceModel: "ArcFace", faceEmbedding: encryptBiometricTemplate(embedding, beneficiaryId, consentId), livenessPassed: true } });
   const account = (await request(`/mobile-account-requests/${intakeId}`, admin.token)).data.account;
-  const approval = { decision: "LINK", beneficiaryId, revision: account.revision, confirmedIdentity: true, note: "Synthetic identity reviewed." };
+  assert.equal(account.awaitingEvidence, false);
+  const approval = { ...staffVerification, decision: "LINK", beneficiaryId, revision: account.revision };
   assert.equal((await request(decision, admin.token, { ...approval, intakeRevision: 1 })).error.code, "INTAKE_FACE_REVIEW_REQUIRED");
   const idMatch = await request(`${route}/face-check`, facilitator.token, { revision: 1 });
   assert.equal(idMatch.data.result, "MATCHED");
@@ -130,7 +143,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.deepEqual(antiSpoofChecks, ["false", "true", "true"]);
   const receipts = await Promise.all([1, 2].map(() => request(decision, admin.token, { ...approval, intakeRevision: match.data.revision })));
   assert.deepEqual(receipts.map(item => item.status).sort(), [200, 409]);
-  assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId } }), 1);
+  assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId } }), 2);
   const application = await prisma.enrollment.findUniqueOrThrow({ where: { beneficiaryId_programId: { beneficiaryId, programId } } });
   assert.equal(application.status, "PENDING");
   assert.equal(application.submittedFromMobile, true);
@@ -141,7 +154,14 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const enrollmentReview = await request(`/enrollments/${application.enrollmentId}`, admin.token);
   assert.equal(enrollmentReview.data?.enrollment.submittedFromMobile, true, JSON.stringify(enrollmentReview.error));
   const visibleDocuments = await request(`/beneficiaries/${beneficiaryId}/documents`, facilitator.token);
-  assert.equal(visibleDocuments.data?.documents[0].uploadedByBeneficiaryId, beneficiaryId, JSON.stringify(visibleDocuments.error));
+  const officialFiles = visibleDocuments.data?.documents;
+  assert.deepEqual(officialFiles?.map(file => file.originalFileName).sort(), ["birth-certificate.jpg", "photo-id.jpg"], JSON.stringify(visibleDocuments.error));
+  const photoId = officialFiles.find(file => file.documentType === "VALID_ID");
+  assert.equal(photoId.uploadedByBeneficiaryId, beneficiaryId);
+  assert.equal(photoId.mimeType, "image/jpeg");
+  const download = await request(`/beneficiaries/${beneficiaryId}/documents/${photoId.documentId}/download`, facilitator.token);
+  assert.equal(download.status, 200);
+  assert.deepEqual(download.data, await image.arrayBuffer());
 
   const reviewPath = `/enrollments/${application.enrollmentId}`;
   const started = await request(`${reviewPath}/start-review`, admin.token, {});

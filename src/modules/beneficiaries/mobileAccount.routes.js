@@ -39,7 +39,11 @@ const accountSelect = {
   birthDate: true, barangayId: true, beneficiaryId: true, reviewNote: true, reviewedAt: true, createdAt: true,
 };
 const staffAccountSelect = { ...accountSelect, identityStatus: true, identityNote: true, identityDocumentId: true, beneficiary: { select: beneficiarySelect },
+  phoneLogin: { select: { linkId: true } },
   intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, status: true, submittedAt: true } } };
+function staffAccountResponse({ phoneLogin, ...account }) {
+  return { ...account, awaitingEvidence: account.status === "PENDING" && Boolean(phoneLogin) && account.intakes.length === 0 };
+}
 const conflict = () => new AppError(409, "MOBILE_LINK_CONFLICT", "This request or beneficiary link has changed. Refresh the requests before continuing.");
 
 export const mobileAccountRoutes = Router();
@@ -117,7 +121,7 @@ staffMobileAccountRoutes.get("/", validateQuery(listSchema), asyncHandler(async 
     prisma.mobileBeneficiaryAccount.findMany({ where, select: staffAccountSelect, orderBy: [{ createdAt: "asc" }, { accountId: "asc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.mobileBeneficiaryAccount.count({ where }),
   ]);
-  res.json({ success: true, data: { accounts, mobileAuthenticationConfigured: Boolean(env.mobileAuthPublicKey || env.mobileAuthMode !== "DISABLED" && env.mobileAuthSecret), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } } });
+  res.json({ success: true, data: { accounts: accounts.map(staffAccountResponse), mobileAuthenticationConfigured: Boolean(env.mobileAuthPublicKey || env.mobileAuthMode !== "DISABLED" && env.mobileAuthSecret), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } } });
 }));
 
 staffMobileAccountRoutes.get("/summary", asyncHandler(async (req, res) => {
@@ -177,7 +181,7 @@ staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncH
   const account = await prisma.mobileBeneficiaryAccount.findFirst({ where: { accountId: req.validatedParams.accountId,
     OR: [{ status: { not: "LINKED" }, ...scope }, { status: "LINKED", beneficiary: { is: scope } }] }, select: staffAccountSelect });
   if (!account) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
-  res.json({ success: true, data: { account } });
+  res.json({ success: true, data: { account: staffAccountResponse(account) } });
 }));
 
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
@@ -191,11 +195,15 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
     const account = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
-        ...accountSelect, intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true } },
+        ...accountSelect, phoneLogin: { select: { linkId: true } },
+        intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true } },
       } });
       if (!existing) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
       if (existing.status !== "PENDING" || existing.revision !== revision) throw conflict();
       const intake = existing.intakes?.[0];
+      if (linking && existing.phoneLogin && !intake) {
+        throw new AppError(409, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED", "The beneficiary must submit their photo ID and live selfie from the mobile app before you can link this request.");
+      }
       if (intake && (intake.status !== "SUBMITTED" || intake.revision !== evidenceRevision)) throw conflict();
       if (decision === "RECOVERY") {
         const occupied = await tx.beneficiary.findFirst({ where: { beneficiaryId, ...scope, barangayId: existing.barangayId,
