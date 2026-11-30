@@ -5,6 +5,7 @@ import { distributionAccessWhere } from "./distribution.policy.js";
 import { distributionSlotToResponse } from "./distributionSlot.service.js";
 
 const PHILIPPINE_OFFSET = "+08:00";
+export const QR_VERIFICATION_REQUIREMENTS = Object.freeze(["QR", "QR_AND_BIOMETRIC", "QR_OR_BIOMETRIC"]);
 
 export const claimBeneficiarySelect = {
   beneficiaryId: true,
@@ -457,7 +458,7 @@ export function assertPhysicalClaimReleasable(claim, distribution) {
 }
 
 export function assertQrVerificationConfigured(distribution) {
-  if (!["QR", "QR_AND_BIOMETRIC", "QR_OR_BIOMETRIC"].includes(distribution.verificationRequirement)) {
+  if (!QR_VERIFICATION_REQUIREMENTS.includes(distribution.verificationRequirement)) {
     throw new AppError(
       409,
       "QR_NOT_REQUIRED",

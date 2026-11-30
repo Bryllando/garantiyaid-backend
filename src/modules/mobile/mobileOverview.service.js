@@ -1,4 +1,5 @@
 import prisma from "../../lib/prisma.js";
+import { QR_VERIFICATION_REQUIREMENTS } from "../distributions/distributionClaim.service.js";
 import { distributionSlotToResponse } from "../distributions/distributionSlot.service.js";
 
 const programSelect = {
@@ -14,8 +15,44 @@ function mobileProgram(program) {
   };
 }
 
+function findUpcomingSchedule(database, beneficiaryId, now, qrOnly = false) {
+  return database.schedule.findFirst({
+    where: {
+      beneficiaryId, status: { in: ["SCHEDULED", "CHECKED_IN"] },
+      slot: { slotEnd: { gt: now }, slotStatus: { not: "CLOSED" } },
+      distribution: {
+        status: "OPEN", program: { status: "ACTIVE" },
+        allocations: { some: {
+          beneficiaryId, allocationStatus: "ALLOCATED", enrollment: { status: "APPROVED" },
+        } },
+        ...(qrOnly && { verificationRequirement: { in: QR_VERIFICATION_REQUIREMENTS } }),
+      },
+    },
+    select: {
+      scheduleId: true, distributionId: true, queueNumber: true, status: true,
+      slot: { select: { slotStart: true, slotEnd: true, location: true } },
+      distribution: { select: { title: true, verificationRequirement: true, program: { select: programSelect } } },
+    },
+    orderBy: [{ slot: { slotStart: "asc" } }, { scheduleId: "asc" }],
+  });
+}
+
+function mobileSchedule(schedule) {
+  if (!schedule) return null;
+  const slot = distributionSlotToResponse(schedule.slot);
+  return {
+    id: schedule.scheduleId, distributionId: schedule.distributionId,
+    title: schedule.distribution.title, date: slot.slotStart.slice(0, 10),
+    slotStart: slot.slotStart, slotEnd: slot.slotEnd,
+    queueNumber: schedule.queueNumber, status: schedule.status.toLowerCase(),
+    location: schedule.slot.location, program: mobileProgram(schedule.distribution.program),
+    verificationRequirement: schedule.distribution.verificationRequirement,
+  };
+}
+
 export async function getMobileOverview(session, database = prisma) {
   const beneficiaryId = session.account.beneficiaryId;
+  const now = new Date();
   const [enrollments, schedule] = await Promise.all([
     database.enrollment.findMany({
       where: { beneficiaryId },
@@ -25,26 +62,13 @@ export async function getMobileOverview(session, database = prisma) {
       },
       orderBy: [{ enrollmentDate: "desc" }, { enrollmentId: "asc" }],
     }),
-    database.schedule.findFirst({
-      where: {
-        beneficiaryId, status: { in: ["SCHEDULED", "CHECKED_IN"] },
-        slot: { slotEnd: { gt: new Date() }, slotStatus: { not: "CLOSED" } },
-        distribution: {
-          status: "OPEN", program: { status: "ACTIVE" },
-          allocations: { some: {
-            beneficiaryId, allocationStatus: "ALLOCATED", enrollment: { status: "APPROVED" },
-          } },
-        },
-      },
-      select: {
-        scheduleId: true, distributionId: true, queueNumber: true, status: true,
-        slot: { select: { slotStart: true, slotEnd: true, location: true } },
-        distribution: { select: { title: true, program: { select: programSelect } } },
-      },
-      orderBy: [{ slot: { slotStart: "asc" } }, { scheduleId: "asc" }],
-    }),
+    findUpcomingSchedule(database, beneficiaryId, now),
   ]);
-  const slot = schedule ? distributionSlotToResponse(schedule.slot) : null;
+  const nextSchedule = mobileSchedule(schedule);
+  let nextQrSchedule = nextSchedule;
+  if (nextSchedule && !QR_VERIFICATION_REQUIREMENTS.includes(nextSchedule.verificationRequirement)) {
+    nextQrSchedule = mobileSchedule(await findUpcomingSchedule(database, beneficiaryId, now, true));
+  }
   return {
     enrollments: enrollments.map(enrollment => ({
       id: enrollment.enrollmentId,
@@ -54,12 +78,7 @@ export async function getMobileOverview(session, database = prisma) {
       reviewedAt: enrollment.reviewedAt?.toISOString() ?? null,
       program: mobileProgram(enrollment.program),
     })),
-    nextSchedule: schedule ? {
-      id: schedule.scheduleId, distributionId: schedule.distributionId,
-      title: schedule.distribution.title, date: slot.slotStart.slice(0, 10),
-      slotStart: slot.slotStart, slotEnd: slot.slotEnd,
-      queueNumber: schedule.queueNumber, status: schedule.status.toLowerCase(),
-      location: schedule.slot.location, program: mobileProgram(schedule.distribution.program),
-    } : null,
+    nextSchedule,
+    nextQrSchedule,
   };
 }

@@ -17,14 +17,13 @@ export async function issueMobileClaimPass(session) {
       const account = await lockMobileSession(tx, session);
       if (!account.beneficiaryId || account.link.identityStatus !== "APPROVED")
         throw new AppError(403, "IDENTITY_APPROVAL_REQUIRED", "Admin identity approval is required for a claim pass.");
-      const { nextSchedule: schedule } = await getMobileOverview(session, tx);
-      if (!schedule) throw new AppError(404, "CLAIM_PASS_UNAVAILABLE", "No eligible published schedule is assigned to your account.");
+      const { nextSchedule, nextQrSchedule } = await getMobileOverview(session, tx);
+      if (!nextSchedule) throw new AppError(404, "CLAIM_PASS_UNAVAILABLE", "No eligible published schedule is assigned to your account.");
+      const schedule = nextQrSchedule ?? nextSchedule;
+      const distribution = { verificationRequirement: schedule.verificationRequirement };
+      assertQrVerificationConfigured(distribution);
       const beneficiaryId = account.beneficiaryId;
       const distributionId = schedule.distributionId;
-      const distribution = await tx.distribution.findUniqueOrThrow({
-        where: { distributionId }, select: { verificationRequirement: true },
-      });
-      assertQrVerificationConfigured(distribution);
       const claim = await tx.claim.findUnique({
         where: { beneficiaryId_distributionId: { beneficiaryId, distributionId } },
         select: { claimId: true, claimStatus: true, biometricVerified: true, qrVerified: true },
