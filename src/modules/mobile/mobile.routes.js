@@ -12,6 +12,7 @@ import { mobileDocumentRequirementQuerySchema } from "./mobile.schemas.js";
 import { getMobileOverview } from "./mobileOverview.service.js";
 import { issueMobileClaimPass } from "./mobileClaimPass.service.js";
 import { getMobileWallet } from "./mobileWallet.service.js";
+import { requestSimulatedPayout } from "../wallets/simulatedPayout.service.js";
 import { getMobileBiometrics, giveMobileBiometricConsent, revokeMobileBiometricConsent } from "./mobileBiometrics.service.js";
 import { mobileBiometricConsentSchema, mobileBiometricConsentParamsSchema } from "./mobile.schemas.js";
 import { getMobileNotifications, readMobileNotification } from "./mobileNotifications.service.js";
@@ -95,6 +96,13 @@ mobileRoutes.post("/beneficiaries/me/enrollments", validateBody(z.object({ progr
 }));
 mobileRoutes.get("/beneficiaries/me/wallet", asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileWallet(req.mobileSession) });
+}));
+mobileRoutes.post("/beneficiaries/me/wallet/payouts", validateBody(z.object({
+  claimId: z.uuid(),
+  destination: z.string().trim().regex(/^09[0-9]{9}$/, "Enter an 11-digit GCash mobile number starting with 09."),
+}).strict()), asyncHandler(async (req, res) => {
+  const payout = await requestSimulatedPayout(req.mobileSession, req.validatedBody);
+  res.status(200).json({ success: true, data: { payout } });
 }));
 mobileRoutes.get("/beneficiaries/me/support", validateQuery(mobileSupportListSchema), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await listMobileSupportRequests(req.mobileSession, req.validatedQuery) });

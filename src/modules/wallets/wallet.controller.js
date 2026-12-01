@@ -581,11 +581,12 @@ export const createSimulatedTransfer = asyncHandler(async (req, res) => {
     if (sourceWallet.beneficiaryId === recipientBeneficiaryId) {
       throw new AppError(409, "SELF_TRANSFER_NOT_ALLOWED", "A simulated wallet cannot transfer to itself.");
     }
-    if (cents(sourceWallet.balance) < cents(amountString)) {
+    const requiredBalance = cents(sourceWallet.reservedPayoutAmount ?? 0) + cents(amountString);
+    if (cents(sourceWallet.balance) < requiredBalance) {
       throw new AppError(
         409,
         "INSUFFICIENT_SIMULATED_BALANCE",
-        "The simulated wallet does not have enough balance for this internal transfer.",
+        "The simulated wallet does not have enough unreserved balance for this internal transfer.",
       );
     }
 
@@ -593,7 +594,7 @@ export const createSimulatedTransfer = asyncHandler(async (req, res) => {
     const recipientResult = await createWalletForBeneficiary(tx, recipientBeneficiaryId, req, now);
     assertWalletActive(recipientResult.wallet);
     const sourceUpdate = await tx.walletAccount.updateMany({
-      where: { walletId, accountStatus: "ACTIVE", balance: { gte: amountString } },
+      where: { walletId, accountStatus: "ACTIVE", balance: { gte: (requiredBalance / 100).toFixed(2) } },
       data: { balance: { decrement: amountString }, lastTransactionAt: now },
     });
     if (sourceUpdate.count !== 1) {
@@ -772,7 +773,8 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
       select: walletMutationSelect,
     });
     assertWalletActive(wallet);
-    if (cents(wallet.balance) < cents(original.amount)) {
+    const requiredBalance = cents(wallet.reservedPayoutAmount ?? 0) + cents(original.amount);
+    if (cents(wallet.balance) < requiredBalance) {
       throw new AppError(
         409,
         "REVERSAL_INSUFFICIENT_SIMULATED_BALANCE",
@@ -781,7 +783,7 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
     }
     const claim = await tx.claim.findUnique({
       where: { claimId: original.claimId },
-      select: { claimId: true, claimStatus: true, allocationId: true },
+      select: { claimId: true, claimStatus: true, allocationId: true, simulatedPayout: { select: { referenceNo: true } } },
     });
     if (!claim || claim.claimStatus !== "CLAIMED") {
       throw new AppError(
@@ -790,10 +792,13 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
         "The linked claim is not in the CLAIMED state required for reversal.",
       );
     }
+    if (claim.simulatedPayout) {
+      throw new AppError(409, "CREDIT_HAS_PAYOUT", "A simulated GCash payout is attached to this credit.");
+    }
 
     const now = new Date();
     const walletUpdate = await tx.walletAccount.updateMany({
-      where: { walletId, accountStatus: "ACTIVE", balance: { gte: original.amount } },
+      where: { walletId, accountStatus: "ACTIVE", balance: { gte: (requiredBalance / 100).toFixed(2) } },
       data: { balance: { decrement: original.amount }, lastTransactionAt: now },
     });
     if (walletUpdate.count !== 1) {

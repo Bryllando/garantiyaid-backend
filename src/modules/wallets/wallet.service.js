@@ -49,6 +49,7 @@ export const walletPublicSelect = {
   walletId: true,
   beneficiaryId: true,
   balance: true,
+  reservedPayoutAmount: true,
   currency: true,
   accountStatus: true,
   lastTransactionAt: true,
@@ -61,6 +62,7 @@ export const walletMutationSelect = {
   walletId: true,
   beneficiaryId: true,
   balance: true,
+  reservedPayoutAmount: true,
   currency: true,
   accountStatus: true,
   lastTransactionAt: true,
@@ -166,7 +168,8 @@ function relatedTransactionToResponse(transaction) {
 }
 
 export function walletToResponse(wallet) {
-  return { ...wallet, balance: decimalString(wallet.balance) };
+  return { ...wallet, balance: decimalString(wallet.balance),
+    reservedPayoutAmount: decimalString(wallet.reservedPayoutAmount ?? 0) };
 }
 
 export function transactionToResponse(transaction) {
@@ -184,7 +187,7 @@ export function receiptToResponse(transaction) {
   const response = transactionToResponse(transaction);
   return {
     receiptVersion: "GYA-SIM-1",
-    issuedAt: new Date(),
+    issuedAt: transaction.transactionType === "SIMULATED_GCASH_PAYOUT" ? transaction.createdAt : new Date(),
     transaction: {
       ...response,
       claim: response.claim
@@ -197,7 +200,8 @@ export function receiptToResponse(transaction) {
           }
         : null,
     },
-    simulation: SIMULATION_DISCLOSURE,
+    simulation: transaction.transactionType === "SIMULATED_GCASH_PAYOUT"
+      ? { ...SIMULATION_DISCLOSURE, message: "Simulation · No real funds transferred" } : SIMULATION_DISCLOSURE,
   };
 }
 
@@ -212,7 +216,7 @@ export function generateTransactionReference(prefix) {
 
 export function transactionSignedAmount(transaction) {
   const amount = Number(transaction.amount);
-  if (["SIMULATED_TRANSFER_OUT", "BENEFIT_REVERSAL"].includes(transaction.transactionType)) {
+  if (["SIMULATED_TRANSFER_OUT", "BENEFIT_REVERSAL", "SIMULATED_GCASH_PAYOUT"].includes(transaction.transactionType)) {
     return -amount;
   }
   if (["BENEFIT_CREDIT", "SIMULATED_TRANSFER_IN"].includes(transaction.transactionType)) {

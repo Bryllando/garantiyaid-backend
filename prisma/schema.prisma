@@ -839,6 +839,7 @@ model WalletAccount {
   walletId          String    @id @default(uuid()) @map("wallet_id") @db.Uuid
   beneficiaryId     String    @unique @map("beneficiary_id") @db.Uuid
   balance           Decimal   @default(0) @db.Decimal(12, 2)
+  reservedPayoutAmount Decimal @default(0) @map("reserved_payout_amount") @db.Decimal(12, 2)
   currency          String    @default("PHP") @db.VarChar(5)
   accountStatus     String    @default("ACTIVE") @map("account_status") @db.VarChar(20)
   lastTransactionAt DateTime? @map("last_transaction_at") @db.Timestamptz(6)
@@ -1042,12 +1043,27 @@ model Claim {
   biometricAttempts BiometricVerificationAttempt[]
   signature         ClaimSignature?
   receipt           ClaimReceipt?
+  simulatedPayout   SimulatedPayout?
   disputes          ClaimDispute[]
 
   @@unique([beneficiaryId, distributionId])
   @@index([distributionId, claimStatus, createdAt])
   @@index([releasedById, releasedAt])
   @@map("claims")
+}
+
+model SimulatedPayout {
+  claimId             String            @id @map("claim_id") @db.Uuid
+  referenceNo         String            @unique @map("reference_no") @db.VarChar(100)
+  amount              Decimal           @db.Decimal(12, 2)
+  destinationLastFour String            @map("destination_last_four") @db.Char(4)
+  status              TransactionStatus @default(PENDING)
+  requestedAt         DateTime          @default(now()) @map("requested_at") @db.Timestamptz(6)
+  completedAt         DateTime?         @map("completed_at") @db.Timestamptz(6)
+  claim               Claim             @relation(fields: [claimId], references: [claimId], onDelete: Restrict)
+
+  @@index([status, requestedAt])
+  @@map("simulated_payouts")
 }
 
 model ClaimSignature {

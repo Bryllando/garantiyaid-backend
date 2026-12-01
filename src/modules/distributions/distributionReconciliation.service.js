@@ -19,6 +19,7 @@ export async function distributionReconciliation(distribution, database = prisma
         releaseMethod: true,
         isDuplicateFlag: true,
         receipt: { select: { receiptId: true } },
+        simulatedPayout: { select: { status: true, amount: true } },
         disputes: { where: { status: { in: ["OPEN", "UNDER_REVIEW", "REFERRED"] } }, select: { disputeId: true } },
         releasedAt: true,
         releasedById: true,
@@ -143,6 +144,11 @@ export async function distributionReconciliation(distribution, database = prisma
     quantityNotRecordedCount: handovers.filter((claim) => claim.releasedQuantity == null).length,
   } : null;
   const netCreditedAmount = grossCredits - reversals;
+  const pendingPayoutAmount = claims.reduce((total, { simulatedPayout }) =>
+    total + (["PENDING", "FAILED"].includes(simulatedPayout?.status) ? cents(simulatedPayout.amount) : 0), 0);
+  const completedPayoutAmount = distributionTransactions
+    .filter(row => row.transactionType === "SIMULATED_GCASH_PAYOUT" && row.status === "COMPLETED")
+    .reduce((total, row) => total + cents(row.amount), 0);
   if (netCreditedAmount !== expectedWalletCreditedAmount) {
     exceptions.push({ code: "EVENT_CREDIT_TOTAL_MISMATCH" });
   }
@@ -173,6 +179,8 @@ export async function distributionReconciliation(distribution, database = prisma
     grossCreditedAmount: money(grossCredits),
     reversedAmount: money(reversals),
     netCreditedAmount: money(netCreditedAmount),
+    pendingPayoutAmount: money(pendingPayoutAmount),
+    completedPayoutAmount: money(completedPayoutAmount),
     expectedClaimedAmount: money(expectedWalletCreditedAmount),
     expectedWalletCreditedAmount: money(expectedWalletCreditedAmount),
     totalClaimedAmount: money(totalClaimedAmount),

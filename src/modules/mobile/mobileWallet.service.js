@@ -1,6 +1,7 @@
 import prisma from "../../lib/prisma.js";
 import { distributionSlotToResponse } from "../distributions/distributionSlot.service.js";
 import { transactionSignedAmount } from "../wallets/wallet.service.js";
+import { payoutToResponse } from "../wallets/simulatedPayout.service.js";
 import { getMobileOverview } from "./mobileOverview.service.js";
 
 const programSelect = { programId: true, programCode: true, programName: true };
@@ -15,6 +16,7 @@ const claimSelect = {
   distribution: { select: { distributionDate: true, deliveryMode: true, program: { select: programSelect } } },
   schedule: { select: { slot: { select: { slotStart: true, slotEnd: true } } } },
   receipt: { select: { receiptNo: true, issuedAt: true } },
+  simulatedPayout: true,
   disputes: { where: { status: { in: ["OPEN", "UNDER_REVIEW", "REFERRED"] } }, select: { disputeId: true }, take: 1 },
 };
 
@@ -31,24 +33,24 @@ function mobileClaim(claim) {
       name: claim.releasedPackageName, unit: claim.releasedPackageUnit, quantity: claim.releasedQuantity,
     },
     receipt: claim.receipt ? { number: claim.receipt.receiptNo, issuedAt: iso(claim.receipt.issuedAt) } : null,
+    payout: claim.simulatedPayout ? payoutToResponse(claim.simulatedPayout) : null,
     needsReview: claim.isDuplicateFlag || claim.disputes.length > 0,
   };
 }
 
-// Read-only: physical goods remain claim records and never become wallet credits.
 export async function getMobileWallet(session) {
   const beneficiaryId = session.account.beneficiaryId;
   return prisma.$transaction(async tx => {
     const ownClaim = { beneficiaryId, allocation: { beneficiaryId }, schedule: { beneficiaryId } };
     const [wallet, claims, transactions, overview] = await Promise.all([
       tx.walletAccount.findUnique({ where: { beneficiaryId }, select: {
-        walletId: true, balance: true, currency: true, accountStatus: true, lastTransactionAt: true,
+        walletId: true, balance: true, reservedPayoutAmount: true, currency: true, accountStatus: true, lastTransactionAt: true,
       } }),
       // ponytail: own-account prototype history is unpaginated; add cursor pagination before a large pilot.
       tx.claim.findMany({ where: ownClaim, select: claimSelect, orderBy: [{ updatedAt: "desc" }, { claimId: "desc" }] }),
       tx.transaction.findMany({ where: {
         beneficiaryId, wallet: { beneficiaryId }, claim: ownClaim,
-        transactionType: { in: ["BENEFIT_CREDIT", "BENEFIT_REVERSAL"] },
+        transactionType: { in: ["BENEFIT_CREDIT", "BENEFIT_REVERSAL", "SIMULATED_GCASH_PAYOUT"] },
       }, select: {
         transactionId: true, claimId: true, amount: true, transactionType: true, referenceNo: true,
         status: true, createdAt: true, claim: { select: {
@@ -85,6 +87,8 @@ export async function getMobileWallet(session) {
     }
     return {
       wallet: wallet ? { id: wallet.walletId, balance: Number(wallet.balance), currency: wallet.currency,
+        availableBalance: Number(wallet.balance.minus(wallet.reservedPayoutAmount)),
+        reservedPayoutAmount: Number(wallet.reservedPayoutAmount),
         status: wallet.accountStatus.toLowerCase(), lastTransactionAt: iso(wallet.lastTransactionAt) } : null,
       currentClaim, claims: history,
       transactions: transactions.map(entry => ({

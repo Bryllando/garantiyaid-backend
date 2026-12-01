@@ -77,6 +77,7 @@ test("Phase 6 schemas validate wallet creation, monetary precision, filters, and
     "BENEFIT_CREDIT",
     "SIMULATED_TRANSFER_OUT",
     "SIMULATED_TRANSFER_IN",
+    "SIMULATED_GCASH_PAYOUT",
     "BENEFIT_REVERSAL",
   ]);
   assert.deepEqual(TRANSACTION_STATUSES, ["PENDING", "COMPLETED", "FAILED", "REVERSED"]);
@@ -201,7 +202,7 @@ test("public wallet and transaction responses preserve ledger fields without cre
   assert.equal(transaction.balanceAfter, "5000.00");
 });
 
-test("wallet router exposes create, read, transfer, receipt, and reversal endpoints", () => {
+test("wallet router exposes payout review alongside create, read, transfer, receipt, and reversal endpoints", () => {
   const routes = walletRoutes.stack
     .filter((layer) => layer.route)
     .map((layer) => ({
@@ -209,6 +210,8 @@ test("wallet router exposes create, read, transfer, receipt, and reversal endpoi
       methods: Object.keys(layer.route.methods).sort(),
     }));
   assert.deepEqual(routes, [
+    { path: "/payouts", methods: ["get"] },
+    { path: "/payouts/:claimId/approve", methods: ["post"] },
     { path: "/", methods: ["post"] },
     { path: "/beneficiaries/:beneficiaryId", methods: ["get"] },
     { path: "/:walletId", methods: ["get"] },

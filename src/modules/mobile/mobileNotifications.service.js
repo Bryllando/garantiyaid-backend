@@ -10,6 +10,7 @@ const events = {
   ASSISTANCE_RELEASED: ["claim", "Assistance release recorded", "Narekord ang paghatag sa ayuda", "Staff recorded a physical assistance handover. Open Wallet to check the package, release time and available receipt number.", "Girekord sa staff ang paghatag sa pisikal nga ayuda. Ablihi ang Wallet aron makita ang pakete, oras sa paghatag ug anaa nga numero sa resibo."],
   BENEFIT_CREDITED_SIMULATED: ["claim", "Simulated benefit credit recorded", "Narekord ang simulated benefit credit", "A prototype benefit credit was recorded. No real funds moved. Open Wallet for the ledger entry.", "Narekord ang prototype benefit credit. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa rekord."],
   BENEFIT_REVERSED_SIMULATED: ["claim", "Simulated benefit credit reversed", "Gibali ang simulated benefit credit", "Staff reversed a prototype benefit credit. No real funds moved. Open Wallet for the updated ledger.", "Gibali sa staff ang prototype benefit credit. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa bag-ong rekord."],
+  SIMULATED_PAYOUT_COMPLETED: ["claim", "Simulated GCash payout completed", "Kompleto ang simulated GCash payout"],
 };
 
 function visibleWhere(session, now = new Date()) {
@@ -21,13 +22,14 @@ function visibleWhere(session, now = new Date()) {
 export async function getMobileNotifications(session) {
   // ponytail: own-account prototype inbox is unpaginated; add cursors before a large pilot.
   const rows = await prisma.notification.findMany({ where: visibleWhere(session),
-    select: { notificationId: true, scheduleId: true, notificationType: true, message: true, messageBs: true, sentAt: true, readAt: true },
+    select: { notificationId: true, scheduleId: true, notificationType: true, message: true, messageBs: true, sentAt: true, readAt: true, providerReference: true },
     orderBy: [{ sentAt: "desc" }, { notificationId: "desc" }] });
   return rows.map(row => {
     const event = events[row.notificationType];
     return { id: row.notificationId, scheduleId: row.scheduleId,
       title: event?.[1] ?? "Account update", titleBs: event?.[2] ?? "Update sa account",
       message: row.message, messageBs: row.messageBs, notificationType: event?.[0] ?? "account",
+      ...(row.notificationType === "SIMULATED_PAYOUT_COMPLETED" && { payoutReference: row.providerReference }),
       sentAt: row.sentAt.toISOString(), readAt: row.readAt?.toISOString() ?? null };
   });
 }
