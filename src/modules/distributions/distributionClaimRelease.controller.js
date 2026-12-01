@@ -11,6 +11,9 @@ import {
   saveIdempotencyRecord,
 } from "../../utils/idempotency.js";
 import { assertPhysicalReleaseAllowed } from "./distribution.policy.js";
+import { saveClaimReceipt } from "./distributionClaimAccountability.controller.js";
+import { generateTransactionReference } from "../wallets/wallet.service.js";
+import { pickupNotice } from "../notifications/pickupNotices.service.js";
 import {
   assertPhysicalClaimReleasable,
   physicalReleasePackage,
@@ -19,11 +22,12 @@ import {
   getDistributionClaimParentOrThrow,
 } from "./distributionClaim.service.js";
 
-function releaseResponse(claim) {
+function releaseResponse(claim, receipt = claim.receipt) {
   return {
     success: true,
     data: {
       claim: claimToResponse(claim),
+      receipt: receipt ? { receiptNo: receipt.receiptNo, issuedAt: receipt.issuedAt } : null,
       release: {
         method: claim.releaseMethod,
         releasedAt: claim.releasedAt,
@@ -64,11 +68,11 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
     distributionId,
     req.staffUser,
   );
-  if (distribution.deliveryMode !== "PHYSICAL_GOODS") {
+  if (!["PHYSICAL_CASH", "PHYSICAL_GOODS"].includes(distribution.deliveryMode)) {
     throw new AppError(
       409,
       "DISTRIBUTION_NOT_PHYSICAL_GOODS",
-      "This distribution uses simulated wallet settlement, not physical release.",
+      "Select a physical cash or goods pickup distribution.",
     );
   }
 
@@ -112,8 +116,15 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
       if (!claim) {
         throw new AppError(404, "CLAIM_NOT_FOUND", "Claim verification record was not found.");
       }
+      if (claim.claimStatus === "CLAIMED" && claim.releasedAt && claim.releaseMethod === currentDistribution.deliveryMode) {
+        return { replayed: true, responseStatus: 200, responseBody: releaseResponse(claim) };
+      }
       assertPhysicalClaimReleasable(claim, currentDistribution);
-      const packageRecord = physicalReleasePackage(currentDistribution, evidence.releasedQuantity);
+      const cash = currentDistribution.deliveryMode === "PHYSICAL_CASH";
+      if (cash && evidence.releasedQuantity !== undefined) {
+        throw new AppError(422, "CASH_HANDOVER_QUANTITY", "Use the approved cash amount for this handover.");
+      }
+      const packageRecord = cash ? {} : physicalReleasePackage(currentDistribution, evidence.releasedQuantity);
 
       const now = new Date();
       const claimUpdate = await tx.claim.updateMany({
@@ -126,7 +137,7 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
         },
         data: {
           claimStatus: "CLAIMED",
-          releaseMethod: "PHYSICAL_GOODS",
+          releaseMethod: currentDistribution.deliveryMode,
           releasedById: req.auth.userId,
           releasedAt: now,
           releaseEvidenceType: evidence.evidenceType,
@@ -151,6 +162,9 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
           "The claim or allocation changed while release was being recorded. Reload the claim before trying again.",
         );
       }
+      if (cash) await debitCashHandover(tx, claim, req.auth.userId, now);
+
+      const { receipt } = await saveClaimReceipt(tx, req, distributionId, claimId);
 
       const releasedClaim = await tx.claim.findUniqueOrThrow({
         where: { claimId },
@@ -167,7 +181,7 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
             distributionId,
             beneficiaryId: releasedClaim.beneficiaryId,
             allocationId: releasedClaim.allocationId,
-            releaseMethod: "PHYSICAL_GOODS",
+            releaseMethod: currentDistribution.deliveryMode,
             evidenceType: evidence.evidenceType,
             evidenceReference: evidence.evidenceReference,
             beneficiaryAcknowledged: true,
@@ -179,7 +193,14 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
         },
       });
 
-      const responseBody = releaseResponse(releasedClaim);
+      const amount = cash ? `₱${claim.allocation.amount.toFixed(2)}` : `${packageRecord.releasedQuantity ?? ""} ${packageRecord.releasedPackageUnit ?? ""} ${packageRecord.releasedPackageName ?? "physical assistance"}`.trim();
+      await tx.notification.createMany({ data: [pickupNotice({
+        beneficiaryId: claim.beneficiaryId, distributionId, scheduleId: claim.scheduleId,
+        initiatedById: req.auth.userId, type: cash ? "CASH_PICKUP_COMPLETED" : "ASSISTANCE_RELEASED",
+        key: claimId, now, message: `${amount} handed over for ${currentDistribution.title}. Receipt ${receipt.receiptNo}.`,
+        messageBs: `Nadawat ang ${amount} para sa ${currentDistribution.title}. Resibo ${receipt.receiptNo}.`,
+      })], skipDuplicates: true });
+      const responseBody = releaseResponse(releasedClaim, receipt);
       await saveIdempotencyRecord({
         identity,
         requestHash,
@@ -194,6 +215,10 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
       const completed = await replayIfRecorded(identity, requestHash);
       if (completed) result = completed;
       else {
+        const claimed = await prisma.claim.findFirst({ where: {
+          claimId, distributionId, claimStatus: "CLAIMED", releasedAt: { not: null }, releaseMethod: distribution.deliveryMode,
+        }, select: claimPublicSelect });
+        if (claimed) return res.set("Idempotency-Replayed", "true").status(200).json(releaseResponse(claimed));
         throw new AppError(
           409,
           "PHYSICAL_RELEASE_CONCURRENT_CHANGE",
@@ -209,3 +234,27 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
   await publishPhysicalReleaseResult(distributionId, result);
   return res.status(result.responseStatus).json(result.responseBody);
 });
+
+async function debitCashHandover(tx, claim, userId, now) {
+  const credit = await tx.transaction.findFirst({ where: {
+    claimId: claim.claimId, distributionId: claim.distributionId, beneficiaryId: claim.beneficiaryId,
+    transactionType: "BENEFIT_CREDIT", status: "COMPLETED",
+  }, select: { amount: true, walletId: true } });
+  const amount = claim.allocation.amount;
+  if (!credit?.amount.equals(amount)) {
+    throw new AppError(409, "CASH_CREDIT_REQUIRED", "DSWD must authorize and post the approved credit before cash handover.");
+  }
+  const saved = await tx.walletAccount.updateMany({
+    where: { walletId: credit.walletId, beneficiaryId: claim.beneficiaryId, accountStatus: "ACTIVE",
+      balance: { gte: amount }, reservedPayoutAmount: { gte: amount } },
+    data: { balance: { decrement: amount }, reservedPayoutAmount: { decrement: amount }, lastTransactionAt: now },
+  });
+  if (saved.count !== 1) throw new AppError(409, "CASH_RESERVATION_REQUIRED", "The cash credit is unavailable. Refer this claim to DSWD.");
+  const wallet = await tx.walletAccount.findUniqueOrThrow({ where: { walletId: credit.walletId }, select: { balance: true } });
+  await tx.transaction.create({ data: {
+    claimId: claim.claimId, beneficiaryId: claim.beneficiaryId, distributionId: claim.distributionId, walletId: credit.walletId,
+    amount, initiatedById: userId, transactionType: "CASH_HANDOVER", status: "COMPLETED",
+    referenceNo: generateTransactionReference("CASH"), balanceBefore: wallet.balance.plus(amount), balanceAfter: wallet.balance,
+    description: "Physical cash handover recorded.",
+  } });
+}

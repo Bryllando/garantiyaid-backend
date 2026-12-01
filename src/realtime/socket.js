@@ -4,6 +4,18 @@ import { env } from "../config/env.js";
 import prisma from "../lib/prisma.js";
 import { verifyAccessToken } from "../modules/auth/auth.service.js";
 import { assertDevAdminAccount, assertDevAdminRequest, isDeveloperAdmin } from "../modules/auth/devAdmin.policy.js";
+import { authenticateMobile } from "../modules/mobile/mobile.service.js";
+
+// Beneficiaries connect to their own namespace with their mobile session. They join only their own room and receive
+// only "beneficiary.updated" events about their own records, never the staff events above.
+export const MOBILE_REALTIME_NAMESPACE = "/mobile";
+export const MOBILE_REALTIME_EVENT = "beneficiary.updated";
+const MOBILE_UPDATE_TYPES = new Set([
+  "ENROLLMENT_FOR_VALIDATION", "ENROLLMENT_NEEDS_CORRECTION", "ENROLLMENT_APPROVED", "ENROLLMENT_REJECTED",
+  "SCHEDULE_PUBLISHED", "SCHEDULE_CHANGED", "SCHEDULE_CANCELLED",
+  "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
+  "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
+]);
 
 export const REALTIME_EVENT_NAMES = Object.freeze([
   "distribution.updated",
@@ -156,6 +168,60 @@ export async function authenticateSocketConnection(socket, database = prisma) {
   return { ...user, tokenExpiresAt: payload.exp * 1000 };
 }
 
+export async function authenticateMobileSocket(socket, authenticate = authenticateMobile) {
+  const token = socket.handshake.auth?.token;
+  try {
+    const session = await authenticate(typeof token === "string" ? `Bearer ${token.trim()}` : "");
+    return { sessionId: session.sessionId, beneficiaryId: session.account.beneficiaryId, expiresAt: session.expiresAt.getTime() };
+  } catch {
+    const error = new Error("The beneficiary session is invalid or expired.");
+    error.data = { code: "SESSION_EXPIRED" };
+    throw error;
+  }
+}
+
+/** Tells the beneficiary's open app that one of their records changed, so it reads it again. */
+export function publishBeneficiaryEvent(beneficiaryId, { type, notificationId = null, claimId = null, distributionId = null, scheduleId = null }) {
+  if (!activeIo || !beneficiaryId || !MOBILE_UPDATE_TYPES.has(type)) return false;
+  activeIo.of(MOBILE_REALTIME_NAMESPACE).to(`beneficiary:${beneficiaryId}`).emit(MOBILE_REALTIME_EVENT, {
+    eventId: randomUUID(), event: MOBILE_REALTIME_EVENT, occurredAt: new Date().toISOString(),
+    data: { type, notificationId, claimId, distributionId, scheduleId },
+  });
+  return true;
+}
+
+/** Closes the live connections of a session that signed out. */
+export function closeMobileSessionSockets(sessionId) {
+  if (activeIo && sessionId) activeIo.of(MOBILE_REALTIME_NAMESPACE).in(`mobile-session:${sessionId}`).disconnectSockets(true);
+}
+
+function attachMobileNamespace(io, authenticate) {
+  const mobile = io.of(MOBILE_REALTIME_NAMESPACE);
+  mobile.use(async (socket, next) => {
+    try {
+      socket.data.mobile = await authenticate(socket);
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  });
+  mobile.on("connection", (socket) => {
+    const { sessionId, beneficiaryId, expiresAt } = socket.data.mobile;
+    const expiry = setTimeout(() => socket.disconnect(true), Math.max(0, Math.min(expiresAt - Date.now(), 2_147_000_000)));
+    socket.once("disconnect", () => clearTimeout(expiry));
+    socket.join(`mobile-session:${sessionId}`);
+    // Before the office links the account there are no records to follow; the app reconnects after the link.
+    if (beneficiaryId) socket.join(`beneficiary:${beneficiaryId}`);
+    socket.emit("realtime.ready", { connected: true, linked: Boolean(beneficiaryId), serverEventsOnly: true });
+    socket.onAny((eventName) => {
+      socket.emit("realtime.error", {
+        code: "CLIENT_EVENT_PUBLICATION_FORBIDDEN",
+        message: `Clients cannot publish trusted event ${String(eventName).slice(0, 80)}.`,
+      });
+    });
+  });
+}
+
 export function realtimeRoomsForStaff(staffUser) {
   const rooms = staffUser.userId ? [`user:${staffUser.userId}`] : [];
   if (GLOBAL_REALTIME_ROLES.includes(staffUser.role)) {
@@ -232,7 +298,7 @@ export async function publishRealtimeEvent(
 
 export function attachRealtimeServer(
   httpServer,
-  { authenticate = authenticateSocketConnection } = {},
+  { authenticate = authenticateSocketConnection, authenticateMobileClient = authenticateMobileSocket } = {},
 ) {
   const io = new Server(httpServer, {
     serveClient: false,
@@ -282,6 +348,7 @@ export function attachRealtimeServer(
       });
     });
   });
+  attachMobileNamespace(io, authenticateMobileClient);
   configureRealtimePublisher(io);
   return io;
 }

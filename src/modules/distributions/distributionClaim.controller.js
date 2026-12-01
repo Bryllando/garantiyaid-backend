@@ -601,10 +601,13 @@ export const previewQrClaim = asyncHandler(async (req, res) => {
   return res.status(200).json({
     success: true,
     data: {
-      amount: distribution.deliveryMode === "SIMULATED_WALLET" ? allocation.amount.toString() : null,
+      amount: distribution.deliveryMode !== "PHYSICAL_GOODS" ? allocation.amount.toString() : null,
       beneficiary: qrToken.beneficiary,
       schedule,
       verificationRequirement: distribution.verificationRequirement,
+      ...(distribution.deliveryMode === "PHYSICAL_GOODS" && { package: {
+        name: distribution.packageName, unit: distribution.packageUnit, quantity: distribution.packageQuantity,
+      } }),
       checksInBeneficiary: outcome.checksInBeneficiary,
       verificationCompleteAfterConfirm: outcome.verificationCompleteAfterConfirm,
       nextRequiredVerification: outcome.nextRequiredVerification,

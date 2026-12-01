@@ -32,8 +32,16 @@ const environmentSchema = z.object({
   MOBILE_AUTH_MODE: z.enum(["DISABLED", "DEVELOPMENT", "SMS"]).default("DISABLED"),
   MOBILE_AUTH_SECRET: optionalTrimmedString.pipe(z.string().min(32).optional()),
   MOBILE_SMS_SEMAPHORE_API_KEY: optionalTrimmedString,
+  MOBILE_SMS_PROVIDER: z.enum(["AUTO", "SMSGATE"]).default("AUTO"),
+  SMSGATE_USERNAME: optionalTrimmedString,
+  SMSGATE_PASSWORD: optionalTrimmedString,
+  SMSGATE_DEVICE_ID: optionalTrimmedString,
   MOBILE_SMS_SENDER_NAME: optionalTrimmedString.pipe(z.string().max(11).optional()),
   MOBILE_SMS_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(10_000).default(8_000),
+  MOBILE_PUSH_MODE: z.enum(["DISABLED", "EXPO"]).default("DISABLED"),
+  MOBILE_PUSH_EXPO_ACCESS_TOKEN: optionalTrimmedString,
+  MOBILE_PUSH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(10_000),
+  MOBILE_PUSH_DISPATCH_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(3_000),
   MOBILE_AUTH_PUBLIC_KEY: optionalTrimmedString,
   MOBILE_AUTH_ISSUER: z.string().trim().min(3).max(200).default("garantiyaid-mobile"),
   MOBILE_AUTH_AUDIENCE: z.string().trim().min(3).max(100).default("garantiyaid-beneficiary-api"),
@@ -74,7 +82,6 @@ const environmentSchema = z.object({
   NOTIFICATION_MAX_DELAY_DAYS: z.coerce.number().int().min(1).max(90).default(30),
   SMS_PROVIDER_MODE: z.enum(["SIMULATED", "SIMGATE"]).default("SIMULATED"),
   SMS_SIMULATED_FAILURE_MODE: z.enum(["NONE", "ALWAYS_FAIL"]).default("NONE"),
-  PAYOUT_SIMULATED_FAILURE_MODE: z.enum(["NONE", "ALWAYS_FAIL"]).default("NONE"),
   SIMGATE_API_KEY: optionalTrimmedString,
   SIMGATE_DEVICE_ID: optionalTrimmedString,
   SMS_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(15_000),
@@ -117,6 +124,18 @@ const environmentSchema = z.object({
     for (const name of ["SIMGATE_API_KEY", "SIMGATE_DEVICE_ID"]) {
       if (!value[name] || /\s/.test(value[name])) {
         context.addIssue({ code: "custom", path: [name], message: `${name} is required without whitespace when SMS_PROVIDER_MODE is SIMGATE.` });
+      }
+    }
+  }
+
+  if (value.MOBILE_PUSH_MODE === "EXPO" && (!value.MOBILE_AUTH_SECRET || !value.FIELD_ENCRYPTION_KEY)) {
+    context.addIssue({ code: "custom", path: ["MOBILE_PUSH_MODE"], message: "Expo push requires MOBILE_AUTH_SECRET and FIELD_ENCRYPTION_KEY to protect device tokens." });
+  }
+
+  if (value.MOBILE_SMS_PROVIDER === "SMSGATE") {
+    for (const name of ["SMSGATE_USERNAME", "SMSGATE_PASSWORD", "SMSGATE_DEVICE_ID"]) {
+      if (!value[name] || /\s/.test(value[name])) {
+        context.addIssue({ code: "custom", path: [name], message: `${name} is required without whitespace when MOBILE_SMS_PROVIDER is SMSGATE.` });
       }
     }
   }
@@ -256,8 +275,16 @@ export const env = {
   mobileAuthMode: parsedEnvironment.data.MOBILE_AUTH_MODE,
   mobileAuthSecret: parsedEnvironment.data.MOBILE_AUTH_SECRET,
   mobileSmsSemaphoreApiKey: parsedEnvironment.data.MOBILE_SMS_SEMAPHORE_API_KEY,
+  mobileSmsProvider: parsedEnvironment.data.MOBILE_SMS_PROVIDER,
+  smsGateUsername: parsedEnvironment.data.SMSGATE_USERNAME,
+  smsGatePassword: parsedEnvironment.data.SMSGATE_PASSWORD,
+  smsGateDeviceId: parsedEnvironment.data.SMSGATE_DEVICE_ID,
   mobileSmsSenderName: parsedEnvironment.data.MOBILE_SMS_SENDER_NAME,
   mobileSmsTimeoutMs: parsedEnvironment.data.MOBILE_SMS_TIMEOUT_MS,
+  mobilePushMode: parsedEnvironment.data.MOBILE_PUSH_MODE,
+  mobilePushExpoAccessToken: parsedEnvironment.data.MOBILE_PUSH_EXPO_ACCESS_TOKEN,
+  mobilePushTimeoutMs: parsedEnvironment.data.MOBILE_PUSH_TIMEOUT_MS,
+  mobilePushDispatchIntervalMs: parsedEnvironment.data.MOBILE_PUSH_DISPATCH_INTERVAL_MS,
   mobileAuthPublicKey: parsedEnvironment.data.MOBILE_AUTH_PUBLIC_KEY?.replaceAll("\\n", "\n"),
   mobileAuthIssuer: parsedEnvironment.data.MOBILE_AUTH_ISSUER,
   mobileAuthAudience: parsedEnvironment.data.MOBILE_AUTH_AUDIENCE,
@@ -295,7 +322,6 @@ export const env = {
   notificationMaxDelayDays: parsedEnvironment.data.NOTIFICATION_MAX_DELAY_DAYS,
   smsProviderMode: parsedEnvironment.data.SMS_PROVIDER_MODE,
   smsSimulatedFailureMode: parsedEnvironment.data.SMS_SIMULATED_FAILURE_MODE,
-  payoutSimulatedFailureMode: parsedEnvironment.data.PAYOUT_SIMULATED_FAILURE_MODE,
   simgateApiKey: parsedEnvironment.data.SIMGATE_API_KEY,
   simgateDeviceId: parsedEnvironment.data.SIMGATE_DEVICE_ID,
   smsRequestTimeoutMs: parsedEnvironment.data.SMS_REQUEST_TIMEOUT_MS,

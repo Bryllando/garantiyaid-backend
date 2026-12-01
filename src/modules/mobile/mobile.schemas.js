@@ -60,3 +60,13 @@ export const mobileOtpVerificationSchema = mobileOtpRequestSchema.extend({ code:
 export const mobileProfileSchema = mobileRegistrationSchema.pick({
   firstName: true, middleName: true, lastName: true, address: true, barangayId: true, birthDate: true,
 }).partial().strict().refine((value) => Object.keys(value).length > 0, "Supply the details to correct.");
+
+// Simulated wallet actions from the app. Wallet numbers are GA- and 8 hex digits; amounts are pesos with centavos.
+const walletNumber = z.string().trim().toUpperCase().regex(/^GA-[0-9A-F]{8}$/, "Enter a wallet number like GA-1A2B3C4D.");
+export const mobileWalletRecipientParamsSchema = z.object({ walletNumber }).strict();
+export const mobileWalletTransferSchema = z.object({
+  recipientWalletNumber: walletNumber,
+  amount: z.number().min(1).max(5000).refine((value) => Math.round(value * 100) === value * 100, "Use at most two decimals."),
+  requestId: z.uuid(),
+  note: z.string().trim().max(120).optional().transform((value) => value || undefined),
+}).strict();

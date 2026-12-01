@@ -1,0 +1,1 @@
+ALTER TYPE "AssistanceDeliveryMode" ADD VALUE 'PHYSICAL_CASH';

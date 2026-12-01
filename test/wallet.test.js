@@ -78,6 +78,7 @@ test("Phase 6 schemas validate wallet creation, monetary precision, filters, and
     "SIMULATED_TRANSFER_OUT",
     "SIMULATED_TRANSFER_IN",
     "SIMULATED_GCASH_PAYOUT",
+    "CASH_HANDOVER",
     "BENEFIT_REVERSAL",
   ]);
   assert.deepEqual(TRANSACTION_STATUSES, ["PENDING", "COMPLETED", "FAILED", "REVERSED"]);
@@ -212,6 +213,7 @@ test("wallet router exposes payout review alongside create, read, transfer, rece
   assert.deepEqual(routes, [
     { path: "/payouts", methods: ["get"] },
     { path: "/payouts/:claimId/approve", methods: ["post"] },
+    { path: "/payouts/:claimId/cancel", methods: ["post"] },
     { path: "/", methods: ["post"] },
     { path: "/beneficiaries/:beneficiaryId", methods: ["get"] },
     { path: "/:walletId", methods: ["get"] },

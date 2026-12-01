@@ -96,10 +96,11 @@ export const claimReceiptSourceSelect = {
     },
   },
   transactions: {
-    where: { transactionType: "BENEFIT_CREDIT" },
+    where: { transactionType: { in: ["BENEFIT_CREDIT", "CASH_HANDOVER"] } },
     orderBy: { createdAt: "desc" },
-    take: 1,
+    take: 2,
     select: {
+      transactionType: true,
       referenceNo: true,
       status: true,
       createdAt: true,
@@ -151,6 +152,7 @@ export const claimDisputePublicSelect = {
       claimedAt: true,
       releasedBy: { select: staffSelect },
       distribution: { select: { deliveryMode: true } },
+      _count: { select: { transactions: { where: { transactionType: "BENEFIT_CREDIT", status: "COMPLETED" } } } },
       beneficiary: {
         select: {
           beneficiaryId: true,
@@ -198,7 +200,8 @@ export function assertClaimReceiptAvailable(claim) {
 
 export function buildClaimReceiptSnapshot(claim) {
   const biometric = claim.biometricAttempts[0] ?? null;
-  const transaction = claim.transactions[0] ?? null;
+  const transaction = (claim.releaseMethod === "PHYSICAL_CASH"
+    ? claim.transactions.find(row => row.transactionType === "CASH_HANDOVER") : claim.transactions[0]) ?? null;
   return {
     beneficiary: {
       beneficiaryId: claim.beneficiary.beneficiaryId,
@@ -307,10 +310,12 @@ export function claimReceiptToResponse(receipt) {
 }
 
 export function claimDisputeToResponse(dispute) {
+  const { _count, ...claim } = dispute.claim;
   return {
     ...dispute,
     claim: {
-      ...dispute.claim,
+      ...claim,
+      ...(claim.distribution?.deliveryMode === "PHYSICAL_CASH" && { cashCreditRecorded: Boolean(_count?.transactions) }),
       allocation: {
         ...dispute.claim.allocation,
         amount: decimalString(dispute.claim.allocation.amount),
@@ -409,8 +414,7 @@ export function disputeReviewUpdate(dispute, action, userId, reviewNotes, now = 
     };
   }
   if (action === "COMPLETE_REMEDIATION") {
-    const physicalRelease = dispute.claim.releaseMethod === "PHYSICAL_GOODS"
-      || dispute.claim.distribution?.deliveryMode === "PHYSICAL_GOODS";
+    const physicalRelease = ["PHYSICAL_GOODS", "PHYSICAL_CASH"].includes(dispute.claim.releaseMethod ?? dispute.claim.distribution?.deliveryMode);
     if (dispute.claim.claimStatus === "CLAIMED" && !physicalRelease) {
       throw new AppError(
         409,

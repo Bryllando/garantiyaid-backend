@@ -125,7 +125,7 @@ test("distribution creation normalizes date, time, duration, and text fields", (
   assert.equal(distribution.endTime.toISOString(), "1970-01-01T12:00:00.000Z");
   assert.equal(distribution.slotDurationMinutes, 30);
   assert.equal(distribution.location, "Barangay Hall");
-  assert.equal(distribution.deliveryMode, "SIMULATED_WALLET");
+  assert.equal(distribution.deliveryMode, "PHYSICAL_CASH");
 });
 
 test("distribution schemas reject malformed fields and protected status updates", () => {

@@ -256,7 +256,7 @@ export const listCreditableClaims = asyncHandler(async (req, res) => {
   const { distributionId } = req.validatedParams;
   const { page, pageSize, search } = req.validatedQuery;
   const distribution = await getDistributionClaimParentOrThrow(distributionId, req.staffUser);
-  if (distribution.deliveryMode !== "SIMULATED_WALLET") {
+  if (!["SIMULATED_WALLET", "PHYSICAL_CASH"].includes(distribution.deliveryMode)) {
     throw new AppError(
       409,
       "DISTRIBUTION_NOT_SIMULATED_WALLET",
@@ -305,7 +305,8 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
     req.staffUser,
     tx,
   );
-  if (currentDistribution.status !== "OPEN" || currentDistribution.deliveryMode !== "SIMULATED_WALLET") {
+  const cashPickup = currentDistribution.deliveryMode === "PHYSICAL_CASH";
+  if (currentDistribution.status !== "OPEN" || (!cashPickup && currentDistribution.deliveryMode !== "SIMULATED_WALLET")) {
     throw new AppError(
       409,
       "DISTRIBUTION_NOT_OPEN_FOR_SIMULATED_CREDIT",
@@ -327,6 +328,7 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
       qrVerified: true,
       biometricVerified: true,
       signatureVerified: true,
+      manualVerification: true,
       disputes: {
         where: { status: { in: ["OPEN", "UNDER_REVIEW", "REFERRED"] } },
         select: { disputeId: true, status: true },
@@ -376,13 +378,15 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
   const balanceBefore = walletResult.wallet.balance;
   const wallet = await tx.walletAccount.update({
     where: { walletId: walletResult.wallet.walletId },
-    data: { balance: { increment: amount }, lastTransactionAt: now },
+    data: { balance: { increment: amount }, lastTransactionAt: now,
+      ...(cashPickup && { reservedPayoutAmount: { increment: amount } }),
+    },
     select: walletMutationSelect,
   });
 
   const claimUpdate = await tx.claim.updateMany({
     where: { claimId, distributionId, claimStatus: "VERIFIED", isDuplicateFlag: false },
-    data: {
+    data: cashPickup ? { settlementAuthorizedById: authorizedById, settlementAmount: amount } : {
       claimStatus: "CLAIMED",
       releaseMethod: "SIMULATED_WALLET",
       releasedById: authorizedById,
@@ -390,7 +394,7 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
       claimedAt: now,
     },
   });
-  const allocationUpdate = await tx.distributionAllocation.updateMany({
+  const allocationUpdate = cashPickup ? { count: 1 } : await tx.distributionAllocation.updateMany({
     where: { allocationId: claim.allocation.allocationId, allocationStatus: "ALLOCATED" },
     data: { allocationStatus: "CLAIMED" },
   });
@@ -435,8 +439,8 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
         walletId: wallet.walletId,
         referenceNo: transaction.referenceNo,
         amount: amount.toString(),
-        claimStatus: "CLAIMED",
-        allocationStatus: "CLAIMED",
+        claimStatus: cashPickup ? "VERIFIED" : "CLAIMED",
+        allocationStatus: cashPickup ? "ALLOCATED" : "CLAIMED",
         simulated: true,
         authorizedById,
         realFundsMoved: false,
@@ -451,9 +455,9 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
       wallet: walletToResponse(wallet),
       lifecycle: {
         claimId,
-        claimStatus: "CLAIMED",
+        claimStatus: cashPickup ? "VERIFIED" : "CLAIMED",
         allocationId: claim.allocation.allocationId,
-        allocationStatus: "CLAIMED",
+        allocationStatus: cashPickup ? "ALLOCATED" : "CLAIMED",
       },
       simulation: SIMULATION_DISCLOSURE,
     },
@@ -462,7 +466,8 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
 }
 
 export async function settleAfterVerification(tx, req, distribution, data) {
-  if (distribution.deliveryMode !== "SIMULATED_WALLET" || !data?.claim) return;
+  if (!["SIMULATED_WALLET", "PHYSICAL_CASH"].includes(distribution.deliveryMode) || !data?.claim) return;
+  if (distribution.deliveryMode === "PHYSICAL_CASH" && data.verificationComplete) data.nextPhase = "DSWD_CREDIT";
   const { claimId } = data.claim;
   const row = await tx.claim.findUniqueOrThrow({ where: { claimId }, select: {
     settlementAuthorizedById: true, settlementAmount: true, allocation: { select: { amount: true } },
@@ -482,8 +487,9 @@ export async function settleAfterVerification(tx, req, distribution, data) {
   const posted = await postClaimCredit(tx, req, distribution.distributionId, claimId, null, authorizedById);
   data.claim.claimStatus = posted.data.lifecycle.claimStatus;
   data.walletTransactionCreated = true;
+  if (distribution.deliveryMode === "PHYSICAL_CASH") data.claim.cashCreditRecorded = true;
   data.ledgerReference = posted.data.transaction.referenceNo;
-  data.nextPhase = "COMPLETED";
+  data.nextPhase = distribution.deliveryMode === "PHYSICAL_CASH" ? "PHYSICAL_RELEASE" : "COMPLETED";
 }
 
 export const creditVerifiedClaim = asyncHandler(async (req, res) => {
@@ -491,11 +497,11 @@ export const creditVerifiedClaim = asyncHandler(async (req, res) => {
   const { distributionId, claimId } = req.validatedParams;
   const { description } = req.validatedBody;
   const distribution = await getDistributionClaimParentOrThrow(distributionId, req.staffUser);
-  if (distribution.deliveryMode !== "SIMULATED_WALLET") {
+  if (!["SIMULATED_WALLET", "PHYSICAL_CASH"].includes(distribution.deliveryMode)) {
     throw new AppError(
       409,
       "DISTRIBUTION_NOT_SIMULATED_WALLET",
-      "Only a SIMULATED_WALLET distribution can create a prototype benefit credit.",
+      "Only cash pickup and historical wallet distributions support assistance credits.",
     );
   }
   if (distribution.status !== "OPEN") {
@@ -773,33 +779,35 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
       select: walletMutationSelect,
     });
     assertWalletActive(wallet);
-    const requiredBalance = cents(wallet.reservedPayoutAmount ?? 0) + cents(original.amount);
-    if (cents(wallet.balance) < requiredBalance) {
-      throw new AppError(
-        409,
-        "REVERSAL_INSUFFICIENT_SIMULATED_BALANCE",
-        "The wallet balance is lower than the original credit. Reverse dependent transfers first.",
-      );
-    }
     const claim = await tx.claim.findUnique({
       where: { claimId: original.claimId },
-      select: { claimId: true, claimStatus: true, allocationId: true, simulatedPayout: { select: { referenceNo: true } } },
+      select: { claimId: true, claimStatus: true, allocationId: true, releaseMethod: true,
+        distribution: { select: { deliveryMode: true } }, simulatedPayout: { select: { referenceNo: true, status: true } } },
     });
-    if (!claim || claim.claimStatus !== "CLAIMED") {
+    const heldCash = claim?.distribution?.deliveryMode === "PHYSICAL_CASH" && claim.claimStatus === "VERIFIED";
+    if (!claim || (!heldCash && claim.claimStatus !== "CLAIMED")) {
       throw new AppError(
         409,
         "CLAIM_REVERSAL_STATE_INVALID",
         "The linked claim is not in the CLAIMED state required for reversal.",
       );
     }
-    if (claim.simulatedPayout) {
+    if (claim.releaseMethod === "PHYSICAL_CASH") {
+      throw new AppError(409, "CREDIT_ALREADY_HANDED_OVER", "Cash handover is recorded for this credit. Refer it for reconciliation.");
+    }
+    if (claim.simulatedPayout && claim.simulatedPayout.status !== "REVERSED") {
       throw new AppError(409, "CREDIT_HAS_PAYOUT", "A simulated GCash payout is attached to this credit.");
+    }
+    const requiredBalance = cents(wallet.reservedPayoutAmount ?? 0) + (heldCash ? 0 : cents(original.amount));
+    if (cents(wallet.balance) < requiredBalance || (heldCash && cents(wallet.reservedPayoutAmount ?? 0) < cents(original.amount))) {
+      throw new AppError(409, "REVERSAL_INSUFFICIENT_SIMULATED_BALANCE", "The credit balance or reservation needs reconciliation.");
     }
 
     const now = new Date();
     const walletUpdate = await tx.walletAccount.updateMany({
       where: { walletId, accountStatus: "ACTIVE", balance: { gte: (requiredBalance / 100).toFixed(2) } },
-      data: { balance: { decrement: original.amount }, lastTransactionAt: now },
+      data: { balance: { decrement: original.amount }, lastTransactionAt: now,
+        ...(heldCash && { reservedPayoutAmount: { decrement: original.amount } }) },
     });
     if (walletUpdate.count !== 1) {
       throw new AppError(
@@ -839,6 +847,10 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
       where: { claimId: claim.claimId },
       data: { claimStatus: "VOIDED" },
     });
+    const releaseAllocation = heldCash || claim.simulatedPayout?.status === "REVERSED";
+    if (releaseAllocation) await tx.distributionAllocation.update({
+      where: { allocationId: claim.allocationId }, data: { allocationStatus: "CANCELLED" },
+    });
     await tx.auditLog.create({
       data: {
         userId: req.auth.userId,
@@ -856,7 +868,7 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
           amount: original.amount.toString(),
           reason,
           claimStatus: "VOIDED",
-          allocationStatus: "CLAIMED",
+          allocationStatus: releaseAllocation ? "CANCELLED" : "CLAIMED",
           simulated: true,
           realFundsMoved: false,
         },
@@ -872,7 +884,7 @@ export const reverseBenefitCredit = asyncHandler(async (req, res) => {
           claimId: claim.claimId,
           claimStatus: "VOIDED",
           allocationId: claim.allocationId,
-          allocationStatus: "CLAIMED",
+          allocationStatus: releaseAllocation ? "CANCELLED" : "CLAIMED",
         },
         simulation: SIMULATION_DISCLOSURE,
       },

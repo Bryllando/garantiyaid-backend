@@ -65,6 +65,7 @@ export const distributionAllocationSelect = {
 
 export const distributionAllocationParentSelect = {
   distributionId: true,
+  deliveryMode: true,
   programId: true,
   barangayId: true,
   status: true,
@@ -322,6 +323,7 @@ export async function getDistributionAllocationMutationParentOrThrow(
     },
     select: {
       distributionId: true,
+      deliveryMode: true,
       programId: true,
       barangayId: true,
       status: true,

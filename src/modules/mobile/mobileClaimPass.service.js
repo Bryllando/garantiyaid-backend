@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 import { hashQrToken, assertQrVerificationConfigured, qrClaimPreviewOutcome } from "../distributions/distributionClaim.service.js";
-import { getMobileOverview } from "./mobileOverview.service.js";
+import { getMobileOverview, getMobileScheduleForDistribution } from "./mobileOverview.service.js";
 import { hashMobileSecret, lockMobileSession } from "./mobile.service.js";
 
 // A domain-separated HMAC lets the owner reopen a mobile-issued credential;
@@ -11,15 +11,19 @@ function mobileQrCredential(qrTokenId) {
   return `gya1_${Buffer.from(hashMobileSecret(`qr-claim-pass:v1:${qrTokenId}`), "hex").toString("base64url")}`;
 }
 
-export async function issueMobileClaimPass(session) {
+export async function issueMobileClaimPass(session, requestedDistributionId) {
   try {
     return await prisma.$transaction(async (tx) => {
       const account = await lockMobileSession(tx, session);
       if (!account.beneficiaryId || account.link.identityStatus !== "APPROVED")
         throw new AppError(403, "IDENTITY_APPROVAL_REQUIRED", "Admin identity approval is required for a claim pass.");
-      const { nextSchedule, nextQrSchedule } = await getMobileOverview(session, tx);
-      if (!nextSchedule) throw new AppError(404, "CLAIM_PASS_UNAVAILABLE", "No eligible published schedule is assigned to your account.");
-      const schedule = nextQrSchedule ?? nextSchedule;
+      let schedule;
+      if (requestedDistributionId) schedule = await getMobileScheduleForDistribution(account.beneficiaryId, requestedDistributionId, tx);
+      else {
+        const { nextSchedule, nextQrSchedule } = await getMobileOverview(session, tx);
+        schedule = nextQrSchedule ?? nextSchedule;
+      }
+      if (!schedule) throw new AppError(404, "CLAIM_PASS_UNAVAILABLE", "No eligible published schedule is assigned to your account.");
       const distribution = { verificationRequirement: schedule.verificationRequirement };
       assertQrVerificationConfigured(distribution);
       const beneficiaryId = account.beneficiaryId;

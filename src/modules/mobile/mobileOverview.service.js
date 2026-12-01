@@ -15,10 +15,10 @@ function mobileProgram(program) {
   };
 }
 
-function findUpcomingSchedule(database, beneficiaryId, now, qrOnly = false) {
+function findUpcomingSchedule(database, beneficiaryId, now, qrOnly = false, distributionId) {
   return database.schedule.findFirst({
     where: {
-      beneficiaryId, status: { in: ["SCHEDULED", "CHECKED_IN"] },
+      beneficiaryId, ...(distributionId && { distributionId }), status: { in: ["SCHEDULED", "CHECKED_IN"] },
       slot: { slotEnd: { gt: now }, slotStatus: { not: "CLOSED" } },
       distribution: {
         status: "OPEN", program: { status: "ACTIVE" },
@@ -35,6 +35,10 @@ function findUpcomingSchedule(database, beneficiaryId, now, qrOnly = false) {
     },
     orderBy: [{ slot: { slotStart: "asc" } }, { scheduleId: "asc" }],
   });
+}
+
+export async function getMobileScheduleForDistribution(beneficiaryId, distributionId, database) {
+  return mobileSchedule(await findUpcomingSchedule(database, beneficiaryId, new Date(), false, distributionId));
 }
 
 function mobileSchedule(schedule) {

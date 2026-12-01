@@ -11,7 +11,23 @@ const events = {
   BENEFIT_CREDITED_SIMULATED: ["claim", "Simulated benefit credit recorded", "Narekord ang simulated benefit credit", "A prototype benefit credit was recorded. No real funds moved. Open Wallet for the ledger entry.", "Narekord ang prototype benefit credit. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa rekord."],
   BENEFIT_REVERSED_SIMULATED: ["claim", "Simulated benefit credit reversed", "Gibali ang simulated benefit credit", "Staff reversed a prototype benefit credit. No real funds moved. Open Wallet for the updated ledger.", "Gibali sa staff ang prototype benefit credit. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa bag-ong rekord."],
   SIMULATED_PAYOUT_COMPLETED: ["claim", "Simulated GCash payout completed", "Kompleto ang simulated GCash payout"],
+  SCHEDULE_CHANGED: ["schedule", "Claiming schedule changed", "Nausab ang iskedyul sa pag-claim", "Staff changed your claiming schedule. Open Home to check the new date, time, venue and queue number.", "Giusab sa staff ang imong iskedyul sa pag-claim. Ablihi ang Home aron makita ang bag-ong petsa, oras, lugar ug numero sa pila."],
+  SCHEDULE_CANCELLED: ["schedule", "Claiming schedule cancelled", "Gikansela ang iskedyul sa pag-claim", "Staff cancelled one of your claiming schedules. Open Home to check your current schedule.", "Gikansela sa staff ang usa sa imong iskedyul sa pag-claim. Ablihi ang Home aron makita ang imong kasamtangang iskedyul."],
+  TRANSFER_RECEIVED_SIMULATED: ["claim", "Simulated transfer received", "Nakadawat og simulated transfer", "Another beneficiary sent you a simulated wallet transfer. No real funds moved. Open Wallet for the ledger entry.", "Ang laing benepisyaryo nagpadala kanimo og simulated wallet transfer. Walay tinuod nga kuwarta nga gibalhin. Ablihi ang Wallet alang sa rekord."],
+  CASH_PICKUP_CREDITED: ["claim", "Cash pickup ready", "Andam na ang cash pickup",
+    "Your cash credit was authorized. Show your claim at the assigned counter to receive your cash.",
+    "Gi-awtorisar ang imong cash credit. Ipakita ang claim sa gi-assign nga counter aron madawat ang cash."],
+  CASH_PICKUP_COMPLETED: ["claim", "Cash handover recorded", "Narekord ang paghatag sa cash"],
+  PICKUP_RESCHEDULED: ["schedule", "Pickup schedule updated", "Giusab ang iskedyul sa pickup"],
+  PICKUP_CANCELLED: ["schedule", "Pickup cancelled", "Gikansela ang pickup"],
 };
+
+/** The stored text of an in-app notice, or null for a type the app does not list. */
+export function mobileNotificationMessage(notificationType) {
+  const event = events[notificationType];
+  // Some notices (a completed payout) are written with their own text by the module that saves them.
+  return event?.[3] ? { message: event[3], messageBs: event[4] } : null;
+}
 
 function visibleWhere(session, now = new Date()) {
   const beneficiaryId = session.account.beneficiaryId;
@@ -22,11 +38,11 @@ function visibleWhere(session, now = new Date()) {
 export async function getMobileNotifications(session) {
   // ponytail: own-account prototype inbox is unpaginated; add cursors before a large pilot.
   const rows = await prisma.notification.findMany({ where: visibleWhere(session),
-    select: { notificationId: true, scheduleId: true, notificationType: true, message: true, messageBs: true, sentAt: true, readAt: true, providerReference: true },
+    select: { notificationId: true, distributionId: true, scheduleId: true, notificationType: true, message: true, messageBs: true, sentAt: true, readAt: true, providerReference: true },
     orderBy: [{ sentAt: "desc" }, { notificationId: "desc" }] });
   return rows.map(row => {
     const event = events[row.notificationType];
-    return { id: row.notificationId, scheduleId: row.scheduleId,
+    return { id: row.notificationId, scheduleId: row.scheduleId, distributionId: row.distributionId,
       title: event?.[1] ?? "Account update", titleBs: event?.[2] ?? "Update sa account",
       message: row.message, messageBs: row.messageBs, notificationType: event?.[0] ?? "account",
       ...(row.notificationType === "SIMULATED_PAYOUT_COMPLETED" && { payoutReference: row.providerReference }),

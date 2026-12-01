@@ -30,12 +30,7 @@ function claimNotFound() {
   throw new AppError(404, "CLAIM_NOT_FOUND", "Claim verification record was not found.");
 }
 
-export const issueClaimReceipt = asyncHandler(async (req, res) => {
-  assertDistributionReadAllowed(req.staffUser);
-  const { distributionId, claimId } = req.validatedParams;
-  const { barangayId } = await getDistributionClaimParentOrThrow(distributionId, req.staffUser);
-
-  const result = await prisma.$transaction(async (tx) => {
+export async function saveClaimReceipt(tx, req, distributionId, claimId) {
     const claim = await tx.claim.findFirst({
       where: { claimId, distributionId },
       select: claimReceiptSourceSelect,
@@ -74,7 +69,14 @@ export const issueClaimReceipt = asyncHandler(async (req, res) => {
       },
     });
     return { receipt, created };
-  }).catch(async (error) => {
+}
+
+export const issueClaimReceipt = asyncHandler(async (req, res) => {
+  assertDistributionReadAllowed(req.staffUser);
+  const { distributionId, claimId } = req.validatedParams;
+  const { barangayId } = await getDistributionClaimParentOrThrow(distributionId, req.staffUser);
+
+  const result = await prisma.$transaction(tx => saveClaimReceipt(tx, req, distributionId, claimId)).catch(async (error) => {
     // A competing upsert can win before this transaction inserts its receipt.
     if (error.code === "P2002") {
       const receipt = await prisma.claimReceipt.findFirst({
@@ -261,6 +263,12 @@ export const reviewClaimDispute = asyncHandler(async (req, res) => {
       throw new AppError(409, "CLAIM_DISPUTE_CONCURRENT_CHANGE", "The claim evidence changed after you opened this case. Close the decision form and review the refreshed evidence before continuing.");
     }
     const change = disputeReviewUpdate(current, action, req.auth.userId, reviewNotes);
+    if (change.claimData?.claimStatus === "VOIDED" && current.claim.claimStatus === "VERIFIED"
+      && current.claim.distribution?.deliveryMode === "PHYSICAL_CASH" && await tx.transaction.findFirst({
+        where: { claimId: current.claimId, transactionType: "BENEFIT_CREDIT", status: "COMPLETED" }, select: { transactionId: true },
+      })) {
+      throw new AppError(409, "CLAIM_REVERSAL_REQUIRED", "Reverse the reserved cash credit before resolving this dispute.");
+    }
     if (action !== "START_REVIEW") {
       const claimUpdate = await tx.claim.updateMany({
         where: {
@@ -286,8 +294,8 @@ export const reviewClaimDispute = asyncHandler(async (req, res) => {
             distributionId,
             referenceNo: current.referenceNo,
             releaseMethod: current.claim.releaseMethod,
-            walletReversalRequired: change.claimData.claimStatus === "VOIDED" && current.claim.releaseMethod !== "PHYSICAL_GOODS"
-              && current.claim.distribution?.deliveryMode !== "PHYSICAL_GOODS",
+            walletReversalRequired: change.claimData.claimStatus === "VOIDED"
+              && !["PHYSICAL_GOODS", "PHYSICAL_CASH"].includes(current.claim.releaseMethod ?? current.claim.distribution?.deliveryMode),
           },
         },
       });

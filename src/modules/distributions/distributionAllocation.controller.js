@@ -263,6 +263,24 @@ export const createDistributionAllocations = asyncHandler(async (req, res) => {
       }));
       assertRequestedEnrollmentsEligible(enrollments, enrollmentIds, distribution);
 
+      if (distribution.deliveryMode === "PHYSICAL_CASH") {
+        const legacyPayout = await tx.simulatedPayout.findFirst({
+          where: {
+            status: { in: ["PENDING", "FAILED", "REVERSED"] },
+            claim: {
+              claimStatus: "CLAIMED", distribution: { programId: distribution.programId },
+              beneficiaryId: { in: enrollments.map(({ beneficiaryId }) => beneficiaryId) },
+            },
+          },
+          select: { referenceNo: true, claim: { select: { distributionId: true } } },
+        });
+        if (legacyPayout) {
+          throw new AppError(409, "LEGACY_PAYOUT_REVIEW_REQUIRED",
+            "DSWD must review the historical GCash reservation and reverse the prior credit before allocating this assistance for cash pickup.",
+            { referenceNo: legacyPayout.referenceNo, distributionId: legacyPayout.claim.distributionId });
+        }
+      }
+
       const duplicateAllocation = await tx.distributionAllocation.findFirst({
         where: {
           distributionId,

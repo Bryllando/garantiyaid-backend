@@ -12,11 +12,16 @@ import { mobileDocumentRequirementQuerySchema } from "./mobile.schemas.js";
 import { getMobileOverview } from "./mobileOverview.service.js";
 import { issueMobileClaimPass } from "./mobileClaimPass.service.js";
 import { getMobileWallet } from "./mobileWallet.service.js";
-import { requestSimulatedPayout } from "../wallets/simulatedPayout.service.js";
+import { createMobileWallet, findTransferRecipient, mobileTransferEntry, mobileWalletSummary, sendMobileTransfer } from "./mobileWalletActions.service.js";
+import { mobileWalletRecipientParamsSchema, mobileWalletTransferSchema } from "./mobile.schemas.js";
+import { AppError } from "../../utils/AppError.js";
 import { getMobileBiometrics, giveMobileBiometricConsent, revokeMobileBiometricConsent } from "./mobileBiometrics.service.js";
 import { mobileBiometricConsentSchema, mobileBiometricConsentParamsSchema } from "./mobile.schemas.js";
 import { getMobileNotifications, readMobileNotification } from "./mobileNotifications.service.js";
-import { mobileNotificationParamsSchema } from "./mobile.schemas.js";
+import { mobileNotificationParamsSchema, mobilePushDeviceSchema } from "./mobile.schemas.js";
+import { getMobilePushDevice, registerMobilePushDevice, removeMobilePushDevice } from "./mobilePush.service.js";
+import { notifyBeneficiaries } from "./mobileUpdates.service.js";
+import { closeMobileSessionSockets } from "../../realtime/socket.js";
 import { mobileAuthenticationRateLimiter } from "../../middleware/rateLimit.js";
 import { mobileOtpRequestSchema, mobileOtpVerificationSchema, mobileProfileSchema, mobileRegistrationSchema } from "./mobile.schemas.js";
 import { authenticateMobile, logoutMobile, mobileProfile, registerMobile, requestMobileOtp, updateMobileProfile, verifyMobileOtp } from "./mobile.service.js";
@@ -79,6 +84,16 @@ mobileRoutes.get("/beneficiaries/me/document-requirements", validateQuery(mobile
 mobileRoutes.put("/beneficiaries/me/password", mobileAuthenticationRateLimiter, validateBody(mobilePasswordChangeSchema), asyncHandler(async (req, res) => {
   res.json({ success: true, data: await setMobilePassword(req.mobileSession, req.validatedBody) });
 }));
+// Phone alerts are registered for the current session only, before or after the link; the token is never returned.
+mobileRoutes.get("/beneficiaries/me/push-device", asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await getMobilePushDevice(req.mobileSession) });
+}));
+mobileRoutes.put("/beneficiaries/me/push-device", mobileAuthenticationRateLimiter, validateBody(mobilePushDeviceSchema), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await registerMobilePushDevice(req.mobileSession, req.validatedBody) });
+}));
+mobileRoutes.delete("/beneficiaries/me/push-device", asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await removeMobilePushDevice(req.mobileSession) });
+}));
 mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
   if (req.method === "PATCH" && req.path === "/") return next();
   if (!req.mobileSession.account.beneficiaryId) return res.status(409).json({ success: false, error: { code: "LINK_REQUIRED", message: "Your barangay must link your account to its beneficiary record first." } });
@@ -97,12 +112,25 @@ mobileRoutes.post("/beneficiaries/me/enrollments", validateBody(z.object({ progr
 mobileRoutes.get("/beneficiaries/me/wallet", asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileWallet(req.mobileSession) });
 }));
-mobileRoutes.post("/beneficiaries/me/wallet/payouts", validateBody(z.object({
-  claimId: z.uuid(),
-  destination: z.string().trim().regex(/^09[0-9]{9}$/, "Enter an 11-digit GCash mobile number starting with 09."),
-}).strict()), asyncHandler(async (req, res) => {
-  const payout = await requestSimulatedPayout(req.mobileSession, req.validatedBody);
-  res.status(200).json({ success: true, data: { payout } });
+mobileRoutes.post("/beneficiaries/me/wallet/payouts", () => {
+  throw new AppError(410, "GCASH_PAYOUT_RETIRED", "New payouts are released at the pickup counter. Check My Assistance.");
+});
+mobileRoutes.post("/beneficiaries/me/wallet", asyncHandler(async (req, res) => {
+  const { wallet, created } = await createMobileWallet(req.mobileSession);
+  res.status(created ? 201 : 200).set("Cache-Control", "private, no-store").json({ success: true, data: { wallet: mobileWalletSummary(wallet), created } });
+}));
+mobileRoutes.get("/beneficiaries/me/wallet/recipients/:walletNumber", mobileAuthenticationRateLimiter, validateParams(mobileWalletRecipientParamsSchema), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json({ success: true, data: await findTransferRecipient(req.mobileSession, req.validatedParams.walletNumber) });
+}));
+mobileRoutes.post("/beneficiaries/me/wallet/simulated-transfers", mobileAuthenticationRateLimiter, validateBody(mobileWalletTransferSchema), asyncHandler(async (req, res) => {
+  const result = await sendMobileTransfer(req.mobileSession, req.validatedBody);
+  if (!result.replayed) {
+    await notifyBeneficiaries([{ beneficiaryId: result.recipientBeneficiaryId, type: "TRANSFER_RECEIVED_SIMULATED",
+      key: "TRANSFER_RECEIVED_SIMULATED:" + result.transaction.transferGroupId }]);
+  }
+  res.status(result.replayed ? 200 : 201).set("Cache-Control", "private, no-store").json({ success: true, data: {
+    transaction: mobileTransferEntry(result.transaction, result.counterpartyWalletNumber), wallet: mobileWalletSummary(result.wallet),
+  } });
 }));
 mobileRoutes.get("/beneficiaries/me/support", validateQuery(mobileSupportListSchema), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await listMobileSupportRequests(req.mobileSession, req.validatedQuery) });
@@ -131,8 +159,9 @@ mobileRoutes.get("/beneficiaries/me/notifications", asyncHandler(async (req, res
 mobileRoutes.patch("/beneficiaries/me/notifications/:notificationId/read", validateParams(mobileNotificationParamsSchema), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await readMobileNotification(req.mobileSession, req.validatedParams.notificationId) });
 }));
-mobileRoutes.post("/beneficiaries/me/claim-pass", mobileAuthenticationRateLimiter, asyncHandler(async (req, res) => {
-  res.set("Cache-Control", "private, no-store").json({ success: true, data: await issueMobileClaimPass(req.mobileSession) });
+mobileRoutes.post("/beneficiaries/me/claim-pass", mobileAuthenticationRateLimiter,
+  validateQuery(z.object({ distributionId: z.uuid().optional() }).passthrough()), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json({ success: true, data: await issueMobileClaimPass(req.mobileSession, req.validatedQuery.distributionId) });
 }));
 mobileRoutes.get("/beneficiaries/me/documents", listMobileDocuments);
 mobileRoutes.post("/beneficiaries/me/documents", uploadBeneficiaryDocument, uploadMobileDocument);
@@ -143,6 +172,7 @@ mobileRoutes.patch("/beneficiaries/me", validateBody(mobileProfileSchema), async
 }));
 mobileRoutes.post("/auth/logout", asyncHandler(async (req, res) => {
   await logoutMobile(req.mobileSession);
+  closeMobileSessionSockets(req.mobileSession.sessionId);
   res.sendStatus(204);
 }));
 

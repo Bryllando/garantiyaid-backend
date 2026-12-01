@@ -120,7 +120,7 @@ export const notificationScheduleContextSelect = {
   },
 };
 
-function philippineTimestamp(value) {
+export function philippineTimestamp(value) {
   if (!value) return null;
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: PHILIPPINE_TIME_ZONE,

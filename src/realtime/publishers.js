@@ -1,5 +1,19 @@
 import { publishRealtimeEvent } from "./socket.js";
 import { notifyStaffScope } from "../modules/staffNotifications/staffNotification.service.js";
+import { announceStoredPickupNotices, notifyBeneficiaries, notifyScheduleChange } from "../modules/mobile/mobileUpdates.service.js";
+
+// A completed identity check tells the beneficiary once, however staff did it (QR, face, signature or a manual
+// review). At a wallet-paid event the check can also post the simulated credit; the beneficiary then hears that.
+function claimVerifiedNotices(distributionId, result, beneficiaryId) {
+  const data = result.responseBody?.data;
+  const claim = data?.claim;
+  if (!claim?.claimId) return [];
+  const notice = { beneficiaryId: beneficiaryId ?? claim.beneficiaryId, claimId: claim.claimId, distributionId, scheduleId: claim.scheduleId ?? null };
+  const types = [];
+  if (data.verificationComplete || claim.claimStatus === "VERIFIED" || data.walletTransactionCreated) types.push("CLAIM_VERIFIED");
+  if (data.walletTransactionCreated) types.push(claim.claimStatus === "VERIFIED" ? "CASH_PICKUP_CREDITED" : "BENEFIT_CREDITED_SIMULATED");
+  return types.map(type => ({ ...notice, type, key: type + ":" + claim.claimId }));
+}
 
 async function publishInboxNotification(notification) {
   try {
@@ -36,6 +50,7 @@ export async function publishDistributionUpdated(distribution, change) {
       barangayId: distribution.barangayId,
       data: { reason: `DISTRIBUTION_${change}` },
     }),
+    change === "OPENED" ? notifyScheduleChange(distribution.distributionId, "OPENED") : null,
     publishInboxNotification({
       barangayId: distribution.barangayId,
       notificationType: `DISTRIBUTION_${change}`,
@@ -61,6 +76,7 @@ export async function publishScheduleUpdated(distributionId, change, scheduleId 
       distributionId,
       data: { reason: `SCHEDULE_${change}` },
     }),
+    notifyScheduleChange(distributionId, change, scheduleId),
   ]);
 }
 
@@ -83,6 +99,8 @@ export async function publishPhysicalReleaseResult(distributionId, result) {
       distributionId,
       data: { reason: "PHYSICAL_ASSISTANCE_RELEASED", claimId: lifecycle.claimId, queueNumber: claim.schedule?.queueNumber },
     }),
+    announceStoredPickupNotices([{ type: release.method === "PHYSICAL_CASH" ? "CASH_PICKUP_COMPLETED" : "ASSISTANCE_RELEASED",
+      key: lifecycle.claimId, claimId: lifecycle.claimId, distributionId, scheduleId: claim.scheduleId ?? null }]),
   ]);
 }
 
@@ -151,6 +169,7 @@ export async function publishQrVerificationResult(distributionId, result) {
     distributionId,
     data: { reason: error ? "QR_SCAN_ANOMALY" : "QR_CLAIM_UPDATED", claimId: claim?.claimId ?? error?.details?.claimId },
   }));
+  events.push(notifyBeneficiaries(claimVerifiedNotices(distributionId, result)));
   await Promise.all(events);
 }
 
@@ -214,6 +233,7 @@ export async function publishBiometricVerificationResult(
     distributionId,
     data: { reason: error ? "BIOMETRIC_ANOMALY" : "BIOMETRIC_CLAIM_UPDATED", claimId: claim?.claimId },
   }));
+  events.push(notifyBeneficiaries(claimVerifiedNotices(distributionId, result, beneficiaryId)));
   await Promise.all(events);
 }
 
@@ -236,6 +256,7 @@ export async function publishClaimSignatureResult(distributionId, result) {
       distributionId,
       data: { reason: claim.verificationMethod === "MANUAL" && !claim.signatureVerified ? "MANUAL_IDENTITY_REVIEW_RECORDED" : "CLAIM_SIGNATURE_COMPLETED", claimId: claim.claimId },
     }),
+    notifyBeneficiaries(claimVerifiedNotices(distributionId, result)),
   ]);
 }
 
@@ -243,6 +264,7 @@ export async function publishWalletCreditResult(distributionId, result) {
   if (result.replayed || !result.responseBody?.data?.transaction) return;
   const transaction = result.responseBody.data.transaction;
   const lifecycle = result.responseBody.data.lifecycle;
+  const noticeType = lifecycle.claimStatus === "VERIFIED" ? "CASH_PICKUP_CREDITED" : "BENEFIT_CREDITED_SIMULATED";
   await Promise.all([
     publishRealtimeEvent("wallet.transaction.completed", {
       distributionId,
@@ -270,6 +292,8 @@ export async function publishWalletCreditResult(distributionId, result) {
       distributionId,
       data: { reason: "SIMULATED_BENEFIT_CREDIT_COMPLETED", claimId: lifecycle.claimId },
     }),
+    notifyBeneficiaries([{ beneficiaryId: transaction.beneficiaryId, type: noticeType,
+      key: noticeType + ":" + lifecycle.claimId, claimId: lifecycle.claimId, distributionId }]),
   ]);
 }
 
@@ -313,6 +337,8 @@ export async function publishWalletReversalResult(result) {
       distributionId,
       data: { reason: "SIMULATED_BENEFIT_CREDIT_REVERSED", claimId: lifecycle.claimId },
     }),
+    notifyBeneficiaries([{ beneficiaryId: transaction.beneficiaryId, type: "BENEFIT_REVERSED_SIMULATED",
+      key: `BENEFIT_REVERSED_SIMULATED:${transaction.transactionId}`, claimId: lifecycle.claimId, distributionId }]),
   ]);
 }
 

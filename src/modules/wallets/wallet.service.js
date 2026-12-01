@@ -216,7 +216,7 @@ export function generateTransactionReference(prefix) {
 
 export function transactionSignedAmount(transaction) {
   const amount = Number(transaction.amount);
-  if (["SIMULATED_TRANSFER_OUT", "BENEFIT_REVERSAL", "SIMULATED_GCASH_PAYOUT"].includes(transaction.transactionType)) {
+  if (["SIMULATED_TRANSFER_OUT", "BENEFIT_REVERSAL", "SIMULATED_GCASH_PAYOUT", "CASH_HANDOVER"].includes(transaction.transactionType)) {
     return -amount;
   }
   if (["BENEFIT_CREDIT", "SIMULATED_TRANSFER_IN"].includes(transaction.transactionType)) {
@@ -232,7 +232,7 @@ export function claimReconciliationException(claim, distributionDeliveryMode) {
 
   if (claim.claimStatus === "VERIFIED") {
     return {
-      code: deliveryMode === "PHYSICAL_GOODS"
+      code: deliveryMode === "PHYSICAL_GOODS" || (deliveryMode === "PHYSICAL_CASH" && credit?.status === "COMPLETED")
         ? "VERIFIED_PHYSICAL_CLAIM_AWAITING_RELEASE"
         : "VERIFIED_CLAIM_AWAITING_CREDIT",
       claimId: claim.claimId,
@@ -240,6 +240,12 @@ export function claimReconciliationException(claim, distributionDeliveryMode) {
   }
   if (deliveryMode === "PHYSICAL_GOODS") {
     if (claim.claimStatus === "CLAIMED" && (!claim.releasedAt || !claim.releasedById)) {
+      return { code: "CLAIMED_WITHOUT_PHYSICAL_RELEASE_EVIDENCE", claimId: claim.claimId };
+    }
+    return null;
+  }
+  if (deliveryMode === "PHYSICAL_CASH" && claim.releaseMethod === "PHYSICAL_CASH") {
+    if (!claim.releasedAt || !claim.releasedById || !claim.transactions.some(row => row.transactionType === "CASH_HANDOVER" && row.status === "COMPLETED")) {
       return { code: "CLAIMED_WITHOUT_PHYSICAL_RELEASE_EVIDENCE", claimId: claim.claimId };
     }
     return null;
@@ -265,11 +271,11 @@ export function assertWalletActive(wallet) {
 
 export function assertClaimCreditable(claim) {
   assertClaimNotFlagged(claim);
-  if (claim.distribution?.deliveryMode !== "SIMULATED_WALLET") {
+  if (!["SIMULATED_WALLET", "PHYSICAL_CASH"].includes(claim.distribution?.deliveryMode)) {
     throw new AppError(
       409,
       "CLAIM_DELIVERY_MODE_MISMATCH",
-      "Only a SIMULATED_WALLET distribution claim can be credited to the prototype ledger.",
+      "This distribution does not use the assistance ledger.",
     );
   }
   if (claim.claimStatus !== "VERIFIED") {

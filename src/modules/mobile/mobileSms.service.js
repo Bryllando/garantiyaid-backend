@@ -2,8 +2,10 @@ import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
 
 import { createSimgateSmsProvider } from "../notifications/simgateSms.provider.js";
+import { sendSmsGateOtp } from "./smsGateOtp.provider.js";
 
 export function mobileSmsConfigured() {
+  if (env.mobileSmsProvider === "SMSGATE") return Boolean(env.smsGateUsername && env.smsGatePassword && env.smsGateDeviceId);
   return Boolean(env.mobileSmsSemaphoreApiKey || (env.smsProviderMode === "SIMGATE" && env.simgateApiKey && env.simgateDeviceId));
 }
 
@@ -14,6 +16,10 @@ export async function sendMobileOtpSms(contactNumber, code) {
   if (!/^\+639\d{9}$/.test(contactNumber) || !/^\d{6}$/.test(code)) throw new Error("Invalid internal OTP delivery request");
   const number = contactNumber.slice(1);
   const message = `GarantiyAid verification code: ${code}. Expires in 5 minutes. Keep this code private.`;
+  if (env.mobileSmsProvider === "SMSGATE") {
+    await sendSmsGateOtp({ contactNumber, message, username: env.smsGateUsername, password: env.smsGatePassword, deviceId: env.smsGateDeviceId, timeoutMs: env.mobileSmsTimeoutMs });
+    return;
+  }
   if (!env.mobileSmsSemaphoreApiKey) {
     const result = await createSimgateSmsProvider().send({ recipient: contactNumber, message });
     if (!result.success) throw new AppError(503, "OTP_DELIVERY_FAILED", "The phone gateway could not confirm acceptance. Request a new code after one minute.");

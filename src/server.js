@@ -10,6 +10,7 @@ import { startBeneficiaryImportWorker } from "./workers/beneficiaryImport.worker
 import { startProgramImportWorker } from "./workers/programImport.worker.js";
 import { startStaffImportWorker } from "./workers/staffImport.worker.js";
 import { startMobileSelfieCleanup } from "./modules/mobile/mobileIntake.service.js";
+import { startMobilePushDispatcher } from "./workers/mobilePush.worker.js";
 import {
   closeNotificationRealtimeSubscriber,
   startNotificationRealtimeSubscriber,
@@ -33,6 +34,7 @@ server.listen({ port: env.port, ...(env.devQuickLoginEnabled ? { host: "127.0.0.
   // A second instance must not process jobs before it can own the API port.
   void startNotificationRealtimeSubscriber();
   stopWorkers.push(startProgramImportWorker(), startStaffImportWorker(), startBeneficiaryImportWorker(), startAssistantHistoryCleanup(), startMobileSelfieCleanup());
+  if (env.mobilePushMode === "EXPO") stopWorkers.push(startMobilePushDispatcher());
   console.log(`GarantiyAid API listening on port ${env.port}.`);
 });
 

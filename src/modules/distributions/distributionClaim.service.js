@@ -74,6 +74,7 @@ export const claimPublicSelect = {
   biometricVerified: true,
   biometricScore: true,
   qrVerified: true,
+  _count: { select: { transactions: { where: { transactionType: "BENEFIT_CREDIT", status: "COMPLETED" } } } },
   signatureVerified: true,
   manualVerification: true,
   verifiedAt: true,
@@ -97,6 +98,7 @@ export const claimPublicSelect = {
       title: true,
       status: true,
       deliveryMode: true,
+      program: { select: { programName: true } },
       packageName: true,
       packageUnit: true,
       packageQuantity: true,
@@ -332,8 +334,10 @@ export function qrEligibleScheduleToResponse(schedule) {
 }
 
 export function claimToResponse(claim) {
+  const { _count, ...record } = claim;
   return {
-    ...claim,
+    ...record,
+    ...(claim.distribution?.deliveryMode === "PHYSICAL_CASH" && { cashCreditRecorded: Boolean(_count?.transactions) }),
     biometricScore: claim.biometricScore?.toString() ?? null,
     allocation: {
       ...claim.allocation,
@@ -398,11 +402,11 @@ export function physicalReleasePackage(distribution, releasedQuantity) {
 }
 
 export function assertPhysicalClaimReleasable(claim, distribution) {
-  if (distribution.deliveryMode !== "PHYSICAL_GOODS") {
+  if (!["PHYSICAL_GOODS", "PHYSICAL_CASH"].includes(distribution.deliveryMode)) {
     throw new AppError(
       409,
       "DISTRIBUTION_NOT_PHYSICAL_GOODS",
-      "Only a PHYSICAL_GOODS distribution can use the physical release workflow.",
+      "This claim must belong to a cash or goods pickup event.",
     );
   }
   if (distribution.status !== "OPEN") {

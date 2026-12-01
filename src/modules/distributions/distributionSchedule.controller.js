@@ -6,6 +6,7 @@ import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { publishDistributionUpdated, publishScheduleUpdated } from "../../realtime/publishers.js";
 import { recordDistributionOpeningNotices } from "../notifications/notification.service.js";
+import { recordPickupScheduleNotices } from "../notifications/pickupNotices.service.js";
 import {
   assertDistributionManageAllowed,
   assertDistributionReadAllowed,
@@ -528,7 +529,7 @@ export const listDistributionSchedules = asyncHandler(async (req, res) => {
   assertDistributionReadAllowed(req.staffUser);
   const { distributionId } = req.validatedParams;
   const { page, pageSize, status, slotId, search } = req.validatedQuery;
-  await getDistributionScheduleParentOrThrow(distributionId, req.staffUser);
+  const distribution = await getDistributionScheduleParentOrThrow(distributionId, req.staffUser);
 
   const matchingWhere = {
     distributionId,
@@ -541,7 +542,10 @@ export const listDistributionSchedules = asyncHandler(async (req, res) => {
       where: matchingWhere,
       select: {
         ...distributionScheduleSelect,
-        claim: { select: { claimId: true, claimStatus: true, releaseMethod: true } },
+        claim: { select: {
+          claimId: true, claimStatus: true, releaseMethod: true,
+          _count: { select: { transactions: { where: { transactionType: "BENEFIT_CREDIT", status: "COMPLETED" } } } },
+        } },
       },
       orderBy: [
         { slot: { slotStart: "asc" } },
@@ -572,7 +576,13 @@ export const listDistributionSchedules = asyncHandler(async (req, res) => {
   return res.status(200).json({
     success: true,
     data: {
-      schedules: schedules.map(distributionScheduleToResponse),
+      schedules: schedules.map(row => {
+        if (!row.claim) return distributionScheduleToResponse(row);
+        const { _count, ...claim } = row.claim;
+        return distributionScheduleToResponse({ ...row, claim: { ...claim,
+          ...(distribution.deliveryMode === "PHYSICAL_CASH" && { cashCreditRecorded: Boolean(_count?.transactions) }),
+        } });
+      }),
       summary: { matchingScheduleCount: total, countsByStatus, schedulableAllocationCount },
       pagination: {
         page,
@@ -606,7 +616,9 @@ export const rescheduleDistributionSchedule = asyncHandler(async (req, res) => {
       req.staffUser,
       tx,
     );
-    assertDistributionSchedulesManageable(distribution);
+    if (distribution.status !== "OPEN" || distribution.deliveryMode === "SIMULATED_WALLET") {
+      assertDistributionSchedulesManageable(distribution);
+    }
     const schedule = await getDistributionScheduleOrThrow(distributionId, scheduleId, tx);
     assertDistributionScheduleReschedulable(schedule, targetSlotId);
     const targetSlot = await getScheduleSlotOrThrow(distributionId, targetSlotId, tx);
@@ -634,6 +646,11 @@ export const rescheduleDistributionSchedule = asyncHandler(async (req, res) => {
     }
     await releaseFullSlot(tx, schedule.slotId, distributionId);
     await markSlotFullIfNeeded(tx, targetSlot, targetOccupyingCount + 1);
+    if (distribution.status === "OPEN") {
+      await tx.qrToken.updateMany({ where: { distributionId, beneficiaryId: schedule.beneficiaryId, qrStatus: "ACTIVE" },
+        data: { expiresAt: targetSlot.slotEnd } });
+      await recordPickupScheduleNotices(tx, distributionId, req.auth.userId, "PICKUP_RESCHEDULED", { scheduleId });
+    }
     await createScheduleAudit(
       tx,
       req,
@@ -663,7 +680,9 @@ async function transitionDistributionSchedule(req, nextStatus, action) {
       req.staffUser,
       tx,
     );
-    assertDistributionSchedulesManageable(distribution);
+    if (distribution.status !== "OPEN" || distribution.deliveryMode === "SIMULATED_WALLET" || nextStatus !== "CANCELLED") {
+      assertDistributionSchedulesManageable(distribution);
+    }
     const schedule = await getDistributionScheduleOrThrow(distributionId, scheduleId, tx);
     assertDistributionScheduleTransition(schedule, nextStatus);
 
@@ -706,6 +725,11 @@ async function transitionDistributionSchedule(req, nextStatus, action) {
     }
     if (nextStatus === "CANCELLED") {
       await releaseFullSlot(tx, schedule.slotId, distributionId);
+      if (distribution.status === "OPEN") {
+        await tx.qrToken.updateMany({ where: { distributionId, beneficiaryId: schedule.beneficiaryId, qrStatus: "ACTIVE" },
+          data: { qrStatus: "REVOKED" } });
+        await recordPickupScheduleNotices(tx, distributionId, req.auth.userId, "PICKUP_CANCELLED", { scheduleId });
+      }
     } else {
       await markSlotFullIfNeeded(tx, slot, occupyingCount + 1);
     }
@@ -770,6 +794,7 @@ export const openDistribution = asyncHandler(async (req, res) => {
       );
     }
     const noticeCount = await recordDistributionOpeningNotices(distributionId, req.auth.userId, tx);
+    await recordPickupScheduleNotices(tx, distributionId, req.auth.userId, "SCHEDULE_PUBLISHED");
     await tx.auditLog.create({
       data: {
         userId: req.auth.userId,

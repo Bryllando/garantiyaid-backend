@@ -22,6 +22,7 @@ export const VERIFICATION_REQUIREMENTS = Object.freeze([
 
 export const ASSISTANCE_DELIVERY_MODES = Object.freeze([
   "PHYSICAL_GOODS",
+  "PHYSICAL_CASH",
   "SIMULATED_WALLET",
 ]);
 
@@ -66,7 +67,7 @@ const distributionFields = {
   manualVerificationBasis: z.string().trim().min(20).max(1000).nullable().optional(),
   deliveryMode: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
-    z.enum(ASSISTANCE_DELIVERY_MODES).default("SIMULATED_WALLET"),
+    z.enum(ASSISTANCE_DELIVERY_MODES).default("PHYSICAL_CASH"),
   ),
   verificationRequirement: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
@@ -74,12 +75,16 @@ const distributionFields = {
   ),
 };
 
-export const createDistributionSchema = z.object(distributionFields).strict();
+export const createDistributionSchema = z.object(distributionFields).strict().refine(
+  value => value.deliveryMode !== "SIMULATED_WALLET", { path: ["deliveryMode"], message: "Choose cash pickup or goods pickup." },
+);
 export const confirmAssistantDistributionSchema = z.object({
   ...distributionFields,
   approvalId: z.uuid(),
   confirmed: z.literal(true),
-}).strict();
+}).strict().refine(
+  value => value.deliveryMode !== "SIMULATED_WALLET", { path: ["deliveryMode"], message: "Choose cash pickup or goods pickup." },
+);
 
 export const updateDistributionSchema = z.object(distributionFields).partial().strict().refine(
   (value) => Object.keys(value).length > 0,

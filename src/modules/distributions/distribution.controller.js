@@ -210,6 +210,9 @@ export const updateDistribution = asyncHandler(async (req, res) => {
     req.staffUser,
   );
   assertDistributionDraft(existingDistribution);
+  if (req.validatedBody.deliveryMode === "SIMULATED_WALLET" && existingDistribution.deliveryMode !== "SIMULATED_WALLET") {
+    throw new AppError(422, "LEGACY_DELIVERY_MODE", "Choose physical cash pickup or goods pickup.");
+  }
   const nextDistribution = { ...existingDistribution, ...req.validatedBody };
   assertDistributionConfigurationValid(nextDistribution);
   // Package edits must remain possible when later sessions are still upcoming.

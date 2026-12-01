@@ -28,7 +28,7 @@ export async function distributionReconciliation(distribution, database = prisma
         releasedQuantity: true,
         allocation: { select: { allocationId: true, amount: true, allocationStatus: true } },
         transactions: {
-          where: { transactionType: { in: ["BENEFIT_CREDIT", "BENEFIT_REVERSAL"] } },
+          where: { transactionType: { in: ["BENEFIT_CREDIT", "BENEFIT_REVERSAL", "CASH_HANDOVER"] } },
           select: {
             transactionId: true,
             transactionType: true,
@@ -111,8 +111,11 @@ export async function distributionReconciliation(distribution, database = prisma
     .reduce((total, claim) => total + cents(claim.allocation.amount), 0);
   const expectedWalletCreditedAmount = claims
     .filter((claim) => (
-      claim.claimStatus === "CLAIMED"
-      && (claim.releaseMethod ?? distribution.deliveryMode) === "SIMULATED_WALLET"
+      (claim.claimStatus === "CLAIMED" && (claim.releaseMethod ?? distribution.deliveryMode) === "SIMULATED_WALLET")
+      || (distribution.deliveryMode === "PHYSICAL_CASH" && (
+        claim.releaseMethod === "PHYSICAL_CASH" || (claim.claimStatus === "VERIFIED"
+          && claim.transactions.some(row => row.transactionType === "BENEFIT_CREDIT" && row.status === "COMPLETED"))
+      ))
     ))
     .reduce((total, claim) => total + cents(claim.allocation.amount), 0);
   const physicalReleasedClaims = claims.filter((claim) => (
@@ -149,6 +152,11 @@ export async function distributionReconciliation(distribution, database = prisma
   const completedPayoutAmount = distributionTransactions
     .filter(row => row.transactionType === "SIMULATED_GCASH_PAYOUT" && row.status === "COMPLETED")
     .reduce((total, row) => total + cents(row.amount), 0);
+  const cashPaidOutAmount = distributionTransactions.filter(row => row.transactionType === "CASH_HANDOVER" && row.status === "COMPLETED")
+    .reduce((total, row) => total + cents(row.amount), 0);
+  const cashAwaitingHandoverAmount = claims.filter(claim => distribution.deliveryMode === "PHYSICAL_CASH"
+    && claim.claimStatus === "VERIFIED" && claim.transactions.some(row => row.transactionType === "BENEFIT_CREDIT" && row.status === "COMPLETED"))
+    .reduce((total, claim) => total + cents(claim.allocation.amount), 0);
   if (netCreditedAmount !== expectedWalletCreditedAmount) {
     exceptions.push({ code: "EVENT_CREDIT_TOTAL_MISMATCH" });
   }
@@ -181,6 +189,8 @@ export async function distributionReconciliation(distribution, database = prisma
     netCreditedAmount: money(netCreditedAmount),
     pendingPayoutAmount: money(pendingPayoutAmount),
     completedPayoutAmount: money(completedPayoutAmount),
+    cashPaidOutAmount: money(cashPaidOutAmount),
+    cashAwaitingHandoverAmount: money(cashAwaitingHandoverAmount),
     expectedClaimedAmount: money(expectedWalletCreditedAmount),
     expectedWalletCreditedAmount: money(expectedWalletCreditedAmount),
     totalClaimedAmount: money(totalClaimedAmount),

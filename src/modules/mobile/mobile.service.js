@@ -21,9 +21,13 @@ export function hashMobileSecret(value) {
   return createHmac("sha256", env.mobileAuthSecret).update(value).digest("hex");
 }
 
+// What this server offers the app beyond the basic routes, so older and newer servers both work with one app.
+export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime"]);
+
 export function mobileProfile(account) {
   const person = account.link?.beneficiary ?? account.registration;
   return {
+    serverFeatures: MOBILE_SERVER_FEATURES,
     id: person.beneficiaryId ?? account.accountId,
     firstName: person.firstName, middleName: person.middleName, lastName: person.lastName,
     birthDate: new Date(person.birthDate).toISOString().slice(0, 10),
@@ -250,6 +254,8 @@ export async function logoutMobile(session) {
   await prisma.$transaction(async (tx) => {
     const account = await lockedAccount(tx, session.accountId);
     await tx.beneficiaryMobileSession.update({ where: { sessionId: session.sessionId }, data: { revokedAt: new Date() } });
+    // Signing out stops phone alerts for this session in the same commit (pending alerts cascade).
+    await tx.beneficiaryMobilePushDevice.deleteMany({ where: { sessionId: session.sessionId } });
     await audit(tx, account, "MOBILE_SESSION_REVOKED");
   });
 }

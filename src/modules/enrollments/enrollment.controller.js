@@ -1,4 +1,5 @@
 import prisma from "../../lib/prisma.js";
+import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
@@ -233,8 +234,17 @@ async function reviewEnrollment(req, res, {
     where: { enrollmentId },
     select: enrollmentSelect,
   });
+  await notifyEnrollmentDecision(enrollment);
 
   res.status(200).json({ success: true, data: { enrollment } });
+}
+
+// The beneficiary's app hears of each review step once.
+function notifyEnrollmentDecision(enrollment) {
+  return notifyBeneficiaries([{
+    beneficiaryId: enrollment.beneficiaryId, type: `ENROLLMENT_${enrollment.status}`,
+    key: `ENROLLMENT_${enrollment.status}:${enrollment.enrollmentId}:${new Date(enrollment.reviewedAt ?? Date.now()).toISOString()}`,
+  }]);
 }
 
 export const startEnrollmentReview = asyncHandler((req, res) => reviewEnrollment(req, res, {
@@ -348,6 +358,7 @@ export const approveEnrollment = asyncHandler(async (req, res) => {
     where: { enrollmentId },
     select: enrollmentSelect,
   });
+  await notifyEnrollmentDecision(enrollment);
   res.status(200).json({
     success: true,
     data: { enrollment: enrollmentWithEligibility(enrollment) },

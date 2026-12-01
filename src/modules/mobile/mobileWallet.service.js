@@ -1,8 +1,14 @@
 import prisma from "../../lib/prisma.js";
 import { distributionSlotToResponse } from "../distributions/distributionSlot.service.js";
 import { transactionSignedAmount } from "../wallets/wallet.service.js";
+import { QR_VERIFICATION_REQUIREMENTS } from "../distributions/distributionClaim.service.js";
 import { payoutToResponse } from "../wallets/simulatedPayout.service.js";
 import { getMobileOverview } from "./mobileOverview.service.js";
+
+import { mobileTransferEntry, mobileWalletSummary, walletNumberFor } from "./mobileWalletActions.service.js";
+
+// What this API lets the app do besides reading: open a wallet and send simulated transfers.
+export const MOBILE_WALLET_CAPABILITIES = Object.freeze(["create_wallet", "transfer"]);
 
 const programSelect = { programId: true, programCode: true, programName: true };
 const program = value => ({ id: value.programId, code: value.programCode, name: value.programName });
@@ -42,7 +48,7 @@ export async function getMobileWallet(session) {
   const beneficiaryId = session.account.beneficiaryId;
   return prisma.$transaction(async tx => {
     const ownClaim = { beneficiaryId, allocation: { beneficiaryId }, schedule: { beneficiaryId } };
-    const [wallet, claims, transactions, overview] = await Promise.all([
+    const [wallet, claims, transactions, overview, allocations] = await Promise.all([
       tx.walletAccount.findUnique({ where: { beneficiaryId }, select: {
         walletId: true, balance: true, reservedPayoutAmount: true, currency: true, accountStatus: true, lastTransactionAt: true,
       } }),
@@ -50,7 +56,7 @@ export async function getMobileWallet(session) {
       tx.claim.findMany({ where: ownClaim, select: claimSelect, orderBy: [{ updatedAt: "desc" }, { claimId: "desc" }] }),
       tx.transaction.findMany({ where: {
         beneficiaryId, wallet: { beneficiaryId }, claim: ownClaim,
-        transactionType: { in: ["BENEFIT_CREDIT", "BENEFIT_REVERSAL", "SIMULATED_GCASH_PAYOUT"] },
+        transactionType: { in: ["BENEFIT_CREDIT", "BENEFIT_REVERSAL", "SIMULATED_GCASH_PAYOUT", "CASH_HANDOVER"] },
       }, select: {
         transactionId: true, claimId: true, amount: true, transactionType: true, referenceNo: true,
         status: true, createdAt: true, claim: { select: {
@@ -59,7 +65,50 @@ export async function getMobileWallet(session) {
         } },
       }, orderBy: [{ createdAt: "desc" }, { transactionId: "desc" }] }),
       getMobileOverview(session, tx),
+      tx.distributionAllocation.findMany({
+        where: { beneficiaryId, allocationStatus: "ALLOCATED", enrollment: { status: "APPROVED" },
+          distribution: { status: "OPEN", program: { status: "ACTIVE" }, deliveryMode: { in: ["PHYSICAL_CASH", "PHYSICAL_GOODS"] } } },
+        select: { amount: true, distribution: { select: { distributionId: true, title: true, deliveryMode: true, verificationRequirement: true,
+          packageName: true, packageUnit: true, packageQuantity: true, program: { select: programSelect },
+          schedules: { where: { beneficiaryId, status: { in: ["SCHEDULED", "CHECKED_IN"] }, slot: { slotStatus: { not: "CLOSED" } } },
+            select: { scheduleId: true, status: true, queueNumber: true, slot: { select: { slotStart: true, slotEnd: true, location: true } },
+              claim: { select: { claimStatus: true, isDuplicateFlag: true,
+                disputes: { where: { status: { in: ["OPEN", "UNDER_REVIEW", "REFERRED"] } }, select: { disputeId: true }, take: 1 },
+                transactions: { where: { transactionType: "BENEFIT_CREDIT", status: "COMPLETED" }, select: { transactionId: true }, take: 1 },
+              } },
+            },
+          },
+        } } },
+      }),
     ]);
+    // Simulated transfers are not tied to a claim; the other side of each is named by its wallet number.
+    const transfers = wallet ? await tx.transaction.findMany({
+      where: { walletId: wallet.walletId, beneficiaryId, claimId: null, transactionType: { in: ["SIMULATED_TRANSFER_OUT", "SIMULATED_TRANSFER_IN"] } },
+      orderBy: [{ createdAt: "desc" }, { transactionId: "desc" }],
+    }) : [];
+    const pairs = transfers.length ? await tx.transaction.findMany({
+      where: { transferGroupId: { in: transfers.map((entry) => entry.transferGroupId).filter(Boolean) }, walletId: { not: wallet.walletId } },
+      select: { transferGroupId: true, walletId: true },
+    }) : [];
+    const counterpart = new Map(pairs.map((pair) => [pair.transferGroupId, walletNumberFor(pair.walletId)]));
+    const now = new Date();
+    const pickups = allocations.flatMap(({ amount, distribution }) => distribution.schedules.flatMap(schedule => {
+      const claim = schedule.claim;
+      if (claim && ["CLAIMED", "VOIDED", "REJECTED"].includes(claim.claimStatus)) return [];
+      if (schedule.status === "SCHEDULED" && schedule.slot.slotEnd <= now) return [];
+      const cash = distribution.deliveryMode === "PHYSICAL_CASH";
+      const ready = claim?.claimStatus === "VERIFIED" && (!cash || claim.transactions.length > 0);
+      const status = claim?.isDuplicateFlag || claim?.disputes.length ? "under_review"
+        : ready ? "ready_for_handover" : claim?.claimStatus === "VERIFIED" ? "awaiting_credit" : "scheduled";
+      return [{
+        scheduleId: schedule.scheduleId, distributionId: distribution.distributionId, title: distribution.title,
+        program: program(distribution.program), status, mode: cash ? "cash" : "goods",
+        amount: cash ? Number(amount) : null,
+        package: cash ? null : { name: distribution.packageName, unit: distribution.packageUnit, quantity: distribution.packageQuantity },
+        ...distributionSlotToResponse(schedule.slot), queueNumber: schedule.queueNumber,
+        canShowQr: status === "scheduled" && QR_VERIFICATION_REQUIREMENTS.includes(distribution.verificationRequirement),
+      }];
+    })).sort((a, b) => a.slotStart.localeCompare(b.slotStart) || a.scheduleId.localeCompare(b.scheduleId));
     const history = claims.map(mobileClaim);
     const schedule = overview.nextSchedule;
     let currentClaim = null;
@@ -86,19 +135,19 @@ export async function getMobileWallet(session) {
       }
     }
     return {
-      wallet: wallet ? { id: wallet.walletId, balance: Number(wallet.balance), currency: wallet.currency,
-        availableBalance: Number(wallet.balance.minus(wallet.reservedPayoutAmount)),
-        reservedPayoutAmount: Number(wallet.reservedPayoutAmount),
-        status: wallet.accountStatus.toLowerCase(), lastTransactionAt: iso(wallet.lastTransactionAt) } : null,
+      capabilities: MOBILE_WALLET_CAPABILITIES,
+      wallet: wallet ? mobileWalletSummary(wallet) : null,
       currentClaim, claims: history,
-      transactions: transactions.map(entry => ({
+      pickups,
+      cashRemaining: pickups.reduce((sum, pickup) => sum + Math.round((pickup.amount ?? 0) * 100), 0) / 100,
+      transactions: [...transfers.map(entry => mobileTransferEntry(entry, counterpart.get(entry.transferGroupId))), ...transactions.map(entry => ({
         id: entry.transactionId, claimId: entry.claimId, amount: transactionSignedAmount(entry),
         type: entry.transactionType.toLowerCase(), reference: entry.referenceNo,
         status: entry.status.toLowerCase(), createdAt: iso(entry.createdAt),
         claimStatus: entry.claim.claimStatus.toLowerCase(), claimedAt: iso(entry.claim.claimedAt),
         date: entry.claim.distribution.distributionDate.toISOString().slice(0, 10),
         program: program(entry.claim.distribution.program),
-      })),
+      }))].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)),
     };
   }, { isolationLevel: "RepeatableRead" });
 }
