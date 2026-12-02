@@ -1,10 +1,13 @@
 import prisma from "../../lib/prisma.js";
+import generated from "../../generated/prisma/index.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { philippineDate } from "../../lib/philippine-date.js";
 import { ELIGIBILITY_STATUSES, evaluateEnrollmentEligibility } from "../enrollments/enrollmentEligibility.service.js";
-import { assertRequiredDocuments, openProgramEnrollmentWhere } from "../enrollments/enrollment.service.js";
+import { assertRequiredDocuments, enrollmentApplicationDate, openProgramEnrollmentWhere, programAcceptsEnrollment } from "../enrollments/enrollment.service.js";
+import { activeProgramAllocatedAmount, committedProgramAmounts } from "../distributions/distributionAllocation.service.js";
+import { PROGRAM_MANAGE_ROLES } from "./program.policy.js";
 import {
   assertProgramCriteriaValid,
   assertProgramDetailsValid,
@@ -15,6 +18,18 @@ import {
   programSelect,
   programDocumentData,
 } from "./program.service.js";
+
+const { Decimal } = generated.Prisma;
+const fundingAction = "PROGRAM_FUNDING_ADDED";
+
+function withProgramAvailability(program, committed, today) {
+  const remaining = program.budgetAmount == null ? null : new Decimal(program.budgetAmount).minus(committed);
+  return { ...program,
+    acceptingApplications: programAcceptsEnrollment(program, today),
+    committedAmount: new Decimal(committed).toFixed(2),
+    remainingAmount: remaining?.toFixed(2) ?? null,
+  };
+}
 
 async function runProgramTransaction(operation) {
   try {
@@ -68,7 +83,7 @@ export const createProgram = asyncHandler(async (req, res) => {
 export const listPrograms = asyncHandler(async (req, res) => {
   const { page, pageSize, status, search, acceptingApplications } = req.validatedQuery;
   const where = {
-    ...(status ? { status } : {}),
+    status: status ?? { not: "ARCHIVED" },
     ...(acceptingApplications ? { AND: [openProgramEnrollmentWhere()] } : {}),
     ...(search ? {
       OR: [
@@ -90,10 +105,12 @@ export const listPrograms = asyncHandler(async (req, res) => {
     prisma.program.count({ where }),
   ]);
 
+  const committed = await committedProgramAmounts(programs.map(program => program.programId));
+  const today = enrollmentApplicationDate();
   res.status(200).json({
     success: true,
     data: {
-      programs,
+      programs: programs.map(program => withProgramAvailability(program, committed.get(program.programId) ?? 0, today)),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     },
   });
@@ -101,8 +118,121 @@ export const listPrograms = asyncHandler(async (req, res) => {
 
 export const getProgram = asyncHandler(async (req, res) => {
   const program = await getProgramOrThrow(req.validatedParams.programId, req.staffUser);
-  res.status(200).json({ success: true, data: { program } });
+  const [committed, fundingHistory] = await Promise.all([
+    activeProgramAllocatedAmount(program.programId),
+    PROGRAM_MANAGE_ROLES.includes(req.staffUser.role) ? prisma.auditLog.findMany({
+      where: { entityAffected: "PROGRAM", recordId: program.programId, action: fundingAction },
+      select: { auditId: true, details: true, createdAt: true, user: { select: { fullName: true } } },
+      orderBy: [{ createdAt: "desc" }, { auditId: "desc" }], take: 10,
+    }) : [],
+  ]);
+  res.status(200).json({ success: true, data: { program: {
+    ...withProgramAvailability(program, committed, enrollmentApplicationDate()), fundingHistory,
+  } } });
 });
+
+export const addProgramFunding = asyncHandler(async (req, res) => {
+  const { programId } = req.validatedParams;
+  const { amount, reference, requestId } = req.validatedBody;
+  const addition = new Decimal(amount);
+  const recordFunding = () => runProgramTransaction(async (tx) => {
+    const existing = await getProgramOrThrow(programId, req.staffUser, tx);
+    const recorded = await tx.auditLog.findUnique({ where: { auditId: requestId }, select: { action: true, recordId: true, details: true } });
+    if (recorded) {
+      if (recorded.action !== fundingAction || recorded.recordId !== programId || recorded.details.amount !== addition.toFixed(2) || recorded.details.reference !== reference) {
+        throw new AppError(409, "FUNDING_REQUEST_REUSED", "This funding submission was already used with different details.");
+      }
+      return existing;
+    }
+    if (!["ACTIVE", "CLOSED"].includes(existing.status)) {
+      throw new AppError(409, "PROGRAM_FUNDING_UNAVAILABLE", "Additional funding can be recorded for active or closed programs.");
+    }
+    const budget = new Decimal(existing.budgetAmount ?? 0);
+    const total = budget.plus(addition);
+    if (total.gt("999999999999.99")) throw new AppError(400, "PROGRAM_BUDGET_LIMIT", "Total program funding exceeds the supported limit.");
+    const program = await tx.program.update({ where: { programId }, data: { budgetAmount: total }, select: programSelect });
+    await tx.auditLog.create({ data: {
+      auditId: requestId, userId: req.auth.userId, action: fundingAction, entityAffected: "PROGRAM", recordId: programId,
+      ipAddress: clientIpAddress(req), details: { amount: addition.toFixed(2), reference, previousBudget: budget.toFixed(2), totalFunding: total.toFixed(2) },
+    } });
+    return program;
+  });
+  const program = await recordFunding().catch(error => {
+    if (["PROGRAM_CONCURRENT_CHANGE", "P2002"].includes(error.code)) return recordFunding();
+    throw error;
+  });
+  res.json({ success: true, data: { program } });
+});
+
+export const updateProgramIntake = asyncHandler(async (req, res) => {
+  const { programId } = req.validatedParams;
+  const { action, applicationStartDate, applicationEndDate } = req.validatedBody;
+  const pause = action === "PAUSE";
+  const program = await runProgramTransaction(async (tx) => {
+    const existing = await getProgramOrThrow(programId, req.staffUser, tx);
+    if (existing.status !== "ACTIVE" && (pause || existing.status !== "CLOSED")) {
+      throw new AppError(409, "PROGRAM_INTAKE_UNAVAILABLE", "Only an active program can pause intake. Active or closed programs can resume intake.");
+    }
+    if (pause && existing.applicationsPaused) return existing;
+    const dates = {
+      applicationStartDate: applicationStartDate === undefined ? existing.applicationStartDate : applicationStartDate,
+      applicationEndDate: applicationEndDate === undefined ? existing.applicationEndDate : applicationEndDate,
+    };
+    if (!pause) {
+      assertProgramDetailsValid({ ...existing, ...dates });
+      if (dates.applicationEndDate && dates.applicationEndDate < enrollmentApplicationDate()) {
+        throw new AppError(409, "PROGRAM_APPLICATION_CLOSED", "Set a new application end date before resuming intake.");
+      }
+      const remaining = new Decimal(existing.budgetAmount ?? 0).minus(await activeProgramAllocatedAmount(programId, tx));
+      if (remaining.lte(0) || (existing.grantAmount != null && remaining.lt(existing.grantAmount))) {
+        throw new AppError(409, "PROGRAM_FUNDING_INSUFFICIENT", "Record enough approved funding for a new allocation before resuming intake.");
+      }
+      if (existing.status === "ACTIVE" && !existing.applicationsPaused
+        && String(existing.applicationStartDate) === String(dates.applicationStartDate) && String(existing.applicationEndDate) === String(dates.applicationEndDate)) return existing;
+    }
+    const program = await tx.program.update({ where: { programId },
+      data: pause ? { applicationsPaused: true } : { ...dates, status: "ACTIVE", applicationsPaused: false }, select: programSelect });
+    await tx.auditLog.create({ data: {
+      userId: req.auth.userId, action: pause ? "PROGRAM_APPLICATIONS_PAUSED" : "PROGRAM_APPLICATIONS_RESUMED", entityAffected: "PROGRAM", recordId: programId,
+      ipAddress: clientIpAddress(req), details: { previousStatus: existing.status, status: program.status,
+        applicationStartDate: program.applicationStartDate?.toISOString() ?? null, applicationEndDate: program.applicationEndDate?.toISOString() ?? null },
+    } });
+    return program;
+  });
+  res.json({ success: true, data: { program } });
+});
+
+async function changeProgramArchive(req, res, restoring) {
+  const { programId } = req.validatedParams;
+  const { reason } = req.validatedBody;
+  const program = await runProgramTransaction(async (tx) => {
+    const existing = await getProgramOrThrow(programId, req.staffUser, tx);
+    if (restoring ? existing.status !== "ARCHIVED" : existing.status === "ARCHIVED") return existing;
+    if (!restoring) {
+      const [openDistribution, unresolvedClaim] = await Promise.all([
+        tx.distribution.findFirst({ where: { programId, status: "OPEN" }, select: { distributionId: true } }),
+        tx.claim.findFirst({ where: { distribution: { programId }, claimStatus: { in: ["PENDING", "VERIFIED"] } }, select: { claimId: true } }),
+      ]);
+      if (openDistribution || unresolvedClaim) {
+        throw new AppError(409, "PROGRAM_HAS_ACTIVE_DISTRIBUTIONS", "Finish open distributions and resolve pending claims before archiving this program.");
+      }
+    }
+    const archived = restoring ? await tx.program.findUniqueOrThrow({ where: { programId }, select: { archivedFrom: true } }) : null;
+    const program = await tx.program.update({ where: { programId }, select: programSelect,
+      data: restoring ? { status: archived.archivedFrom ?? "CLOSED", archivedFrom: null, archiveReason: null }
+        : { status: "ARCHIVED", archivedFrom: existing.status, archiveReason: reason, applicationsPaused: existing.status === "ACTIVE" || existing.applicationsPaused },
+    });
+    await tx.auditLog.create({ data: {
+      userId: req.auth.userId, action: restoring ? "PROGRAM_RESTORED" : "PROGRAM_ARCHIVED", entityAffected: "PROGRAM", recordId: programId,
+      ipAddress: clientIpAddress(req), details: { reason, previousStatus: existing.status, status: program.status },
+    } });
+    return program;
+  });
+  res.json({ success: true, data: { program } });
+}
+
+export const archiveProgram = asyncHandler((req, res) => changeProgramArchive(req, res, false));
+export const restoreProgram = asyncHandler((req, res) => changeProgramArchive(req, res, true));
 
 export const getProgramEligibilityPreview = asyncHandler(async (req, res) => {
   const program = await getProgramOrThrow(req.validatedParams.programId, req.staffUser);

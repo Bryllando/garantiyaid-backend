@@ -113,7 +113,7 @@ export function enrollmentApplicationDate(now = new Date()) {
 }
 
 export function openProgramEnrollmentWhere(today = enrollmentApplicationDate()) {
-  return { status: "ACTIVE", AND: [
+  return { status: "ACTIVE", applicationsPaused: false, AND: [
     { OR: [{ applicationStartDate: null }, { applicationStartDate: { lte: today } }] },
     { OR: [{ applicationEndDate: null }, { applicationEndDate: { gte: today } }] },
   ] };
@@ -121,6 +121,7 @@ export function openProgramEnrollmentWhere(today = enrollmentApplicationDate()) 
 
 function programApplicationIssue(program, today) {
   if (program.status !== "ACTIVE") return ["PROGRAM_NOT_ACCEPTING_ENROLLMENTS", "Only active assistance programs accept beneficiary enrollments."];
+  if (program.applicationsPaused) return ["PROGRAM_APPLICATIONS_PAUSED", "This program has paused applications. Existing applications are available in your history."];
   if (program.applicationStartDate && today < program.applicationStartDate) {
     return ["PROGRAM_APPLICATION_NOT_STARTED", "The program application period has not started."];
   }

@@ -9,7 +9,7 @@ const enrollmentResult = { enrollmentId: true, status: true };
 
 export async function getMobileApplicationProgram(database, programId) {
   const program = await database.program.findUnique({ where: { programId }, select: {
-    programId: true, programCode: true, programName: true, status: true, applicationStartDate: true, applicationEndDate: true,
+    programId: true, programCode: true, programName: true, status: true, applicationStartDate: true, applicationEndDate: true, applicationsPaused: true,
     requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true,
   } });
   if (!program) throw new AppError(404, "PROGRAM_NOT_FOUND", "This program is unavailable. Choose another program.");

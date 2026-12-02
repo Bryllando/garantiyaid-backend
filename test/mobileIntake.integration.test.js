@@ -54,10 +54,11 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}/api/v1`;
-  async function request(endpoint, token, body) {
+  async function request(endpoint, token, body, method = body ? "POST" : "GET") {
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
     if (body && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
-    const response = await fetch(origin + endpoint, { method: body ? "POST" : "GET", headers, body: body instanceof FormData ? body : JSON.stringify(body) });
+    if (endpoint.endsWith("/allocations") && body) headers["Idempotency-Key"] = randomUUID();
+    const response = await fetch(origin + endpoint, { method, headers, body: body instanceof FormData ? body : JSON.stringify(body) });
     const value = response.headers.get("content-type")?.includes("application/json") ? await response.json() : { data: await response.arrayBuffer() };
     return { status: response.status, ...value };
   }
@@ -171,6 +172,31 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const download = await request(`/beneficiaries/${beneficiaryId}/documents/${photoId.documentId}/download`, facilitator.token);
   assert.equal(download.status, 200);
   assert.deepEqual(download.data, await image.arrayBuffer());
+
+  const identityConsent = await prisma.biometricConsent.create({ data: { beneficiaryId, recordedByBeneficiaryId: beneficiaryId,
+    consentVersion: "id-selfie-v1", consentGiven: true, consentedAt: new Date(), retentionUntil: new Date(Date.now() + 3_600_000) } });
+  const identityCapture = new FormData();
+  identityCapture.append("documentId", photoId.documentId);
+  identityCapture.append("consentId", identityConsent.consentId);
+  identityCapture.append("consentVersion", "id-selfie-v1");
+  identityCapture.append("faceCapture", image, "selfie.jpg");
+  const identity = await request("/mobile/beneficiaries/me/identity", mobile, identityCapture);
+  assert.equal(identity.data?.identityStatus, "MATCHED", JSON.stringify(identity.error ?? identity.data));
+  const identityQueue = "/mobile-account-requests?status=LINKED&identity=MATCHED";
+  assert.equal((await request(identityQueue, outsider.token)).data.accounts.length, 0);
+  assert.equal((await request(identityQueue, facilitator.token)).data.accounts[0].accountId, waiting.accountId);
+  const accountPath = `/mobile-account-requests/${waiting.accountId}`;
+  const identityReview = (await request(accountPath, admin.token)).data.account;
+  assert.equal(identityReview.identityEvidence.document.documentId, photoId.documentId);
+  assert.equal(identityReview.identityEvidence.document.reviewStatus, "SUBMITTED");
+  assert.equal(identityReview.identityEvidence.canApprove, false);
+  const approve = { decision: "APPROVE", revision: identityReview.revision, note: "Reviewed the verified portrait and supporting ID." };
+  assert.equal((await request(`${accountPath}/identity`, facilitator.token, approve)).status, 403);
+  assert.equal((await request(`${accountPath}/identity`, admin.token, approve)).error.code, "ID_REVIEW_REQUIRED");
+  assert.equal((await request(`/beneficiaries/${beneficiaryId}/documents/${photoId.documentId}/review`, admin.token, { decision: "ACCEPTED" })).status, 200);
+  assert.equal((await request(accountPath, admin.token)).data.account.identityEvidence.canApprove, true);
+  assert.equal((await request(`${accountPath}/identity`, admin.token, approve)).data.identityStatus, "APPROVED");
+  assert.equal((await request(identityQueue, admin.token)).data.accounts.length, 0);
 
   const reviewPath = `/enrollments/${application.enrollmentId}`;
   const started = await request(`${reviewPath}/start-review`, admin.token, {});
@@ -329,4 +355,57 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request(`${beneficiaryPath}/archive`, admin.token, { reason })).status, 200);
   assert.equal((await request(restorePath, admin.token, { reason: restoreReason })).data.beneficiary.status, "SUSPENDED");
   assert.equal((await request(base, accessToken)).error.code, "ACCOUNT_INACTIVE");
+
+  const { programId: budgetProgramId } = await prisma.program.create({ data: { ...programData, programName: "Reusable budget fixture", programCode: "TOPUP" } });
+  const programPath = `/programs/${budgetProgramId}`;
+  const event = await prisma.distribution.create({ data: { programId: budgetProgramId, barangayId, createdById: admin.user.userId,
+    title: "Cash pickup fixture", distributionDate: new Date(), startTime: new Date("1970-01-01T08:00Z"), endTime: new Date("1970-01-01T09:00Z"),
+    location: "Fixture hall", slotDurationMinutes: 60, status: "DRAFT", deliveryMode: "PHYSICAL_CASH" } });
+  const [committedEnrollment, nextEnrollment] = await Promise.all(["Committed", "NewAllocation"].map(async lastName => {
+    const beneficiary = await prisma.beneficiary.create({ data: { ...person, lastName, birthDate: new Date(person.birthDate) } });
+    return prisma.enrollment.create({ data: { beneficiaryId: beneficiary.beneficiaryId, programId: budgetProgramId, submittedById: facilitator.user.userId, status: "APPROVED",
+      reviewedAt: new Date(), reviewedById: admin.user.userId } });
+  }));
+  const allocation = await prisma.distributionAllocation.create({ data: { distributionId: event.distributionId, amount: 10000,
+    beneficiaryId: committedEnrollment.beneficiaryId, enrollmentId: committedEnrollment.enrollmentId,
+    allocatedAt: new Date(), allocatedById: admin.user.userId, allocationStatus: "ALLOCATED" } });
+  const allocationPath = `/distributions/${event.distributionId}/allocations`;
+  const newAllocation = { enrollmentIds: [nextEnrollment.enrollmentId] };
+  assert.equal((await request(allocationPath, admin.token, newAllocation)).error?.code, "PROGRAM_BUDGET_EXCEEDED");
+  const registry = await request("/programs?search=TOPUP", admin.token);
+  assert.equal(registry.data?.programs[0].committedAmount, "10000.00", JSON.stringify(registry.error));
+  assert.equal(registry.data.programs[0].remainingAmount, "0.00");
+  assert.equal((await request(`${programPath}/intake`, dswd.token, { action: "PAUSE" }, "PATCH")).status, 200);
+  const mobileCatalog = async () => (await request(`${base}/document-requirements`, mobile)).data.programs;
+  assert.equal((await mobileCatalog()).some(item => item.id === budgetProgramId), false);
+  assert.equal((await request(applicationPath, mobile, { programId: budgetProgramId })).error?.code, "PROGRAM_APPLICATIONS_PAUSED");
+  assert.equal((await request(`${programPath}/intake`, dswd.token, { action: "RESUME" }, "PATCH")).error?.code, "PROGRAM_FUNDING_INSUFFICIENT");
+  const funding = { amount: 5000, reference: "Approved fixture fund release", requestId: randomUUID() };
+  assert.equal((await request(`${programPath}/funding`, facilitator.token, funding)).status, 403);
+  const fundingResponses = await Promise.all([1, 2].map(() => request(`${programPath}/funding`, dswd.token, funding)));
+  for (const response of fundingResponses) assert.equal(response.status, 200, JSON.stringify(response.error));
+  assert.equal((await request(`${programPath}/funding`, dswd.token, { ...funding, amount: 6000 })).error?.code, "FUNDING_REQUEST_REUSED");
+  const fundedProgram = (await request(programPath, admin.token)).data.program;
+  assert.equal(Number(fundedProgram.budgetAmount), 15000);
+  assert.equal(fundedProgram.committedAmount, "10000.00");
+  assert.equal(fundedProgram.remainingAmount, "5000.00");
+  assert.equal(fundedProgram.acceptingApplications, false);
+  assert.equal(fundedProgram.fundingHistory.length, 1);
+  const resume = { action: "RESUME", applicationStartDate: "2000-01-01", applicationEndDate: "2099-12-31" };
+  assert.equal((await request(`${programPath}/intake`, dswd.token, resume, "PATCH")).status, 200);
+  assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.status, "active");
+  assert.equal((await request(applicationPath, mobile, { programId: budgetProgramId })).data?.status, "PENDING");
+  assert.equal((await request(allocationPath, admin.token, newAllocation)).status, 201);
+  assert.equal((await request(`${programPath}/archive`, dswd.token, { reason })).status, 403);
+  assert.equal((await request(`/programs/${programId}/archive`, admin.token, { reason })).error?.code, "PROGRAM_HAS_ACTIVE_DISTRIBUTIONS");
+  assert.equal((await request(`${programPath}/archive`, admin.token, { reason })).data.program.status, "ARCHIVED");
+  assert.equal((await request("/programs?search=TOPUP", admin.token)).data.programs.length, 0);
+  assert.equal((await request("/programs?status=ARCHIVED", admin.token)).data.programs[0].programId, budgetProgramId);
+  assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.status, "closed");
+  assert.equal(await prisma.enrollment.count({ where: { programId: budgetProgramId } }), 3);
+  assert.equal((await prisma.distributionAllocation.findUniqueOrThrow({ where: { allocationId: allocation.allocationId } })).amount.toNumber(), 10000);
+  assert.equal((await request(`${programPath}/restore`, admin.token, { reason: restoreReason })).data.program.status, "ACTIVE");
+  assert.equal((await request(programPath, admin.token)).data.program.acceptingApplications, false);
+  assert.equal((await request(`${programPath}/intake`, dswd.token, resume, "PATCH")).status, 200);
+  assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.acceptingApplications, true);
 });

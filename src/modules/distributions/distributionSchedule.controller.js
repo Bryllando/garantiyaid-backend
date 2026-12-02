@@ -781,6 +781,9 @@ export const openDistribution = asyncHandler(async (req, res) => {
     );
     assertDistributionSchedulesManageable(distribution);
     assertPhysicalPackageReady(distribution);
+    if (distribution.program?.status === "ARCHIVED") {
+      throw new AppError(409, "DISTRIBUTION_PROGRAM_ARCHIVED", "Restore the archived program before opening this distribution.");
+    }
     const readiness = await distributionOpeningReadiness(distributionId, tx);
     const transition = await tx.distribution.updateMany({
       where: { distributionId, status: "DRAFT" },

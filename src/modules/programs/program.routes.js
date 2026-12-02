@@ -4,6 +4,8 @@ import { authorizeRoles } from "../../middleware/authorize.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import {
   activateProgram,
+  addProgramFunding,
+  archiveProgram,
   cancelProgram,
   closeProgram,
   createCriterion,
@@ -12,8 +14,10 @@ import {
   getProgram,
   getProgramEligibilityPreview,
   listPrograms,
+  restoreProgram,
   updateCriterion,
   updateProgram,
+  updateProgramIntake,
 } from "./program.controller.js";
 import {
   createProgramCriterionSchema,
@@ -21,6 +25,9 @@ import {
   programEligibilityPreviewQuerySchema,
   programCriterionParamsSchema,
   programIdSchema,
+  programFundingSchema,
+  programIntakeSchema,
+  programLifecycleSchema,
   programListQuerySchema,
   updateProgramCriterionSchema,
   updateProgramSchema,
@@ -83,6 +90,10 @@ programRoutes.post(
   validateParams(programIdSchema),
   cancelProgram,
 );
+programRoutes.post("/:programId/funding", authorizeRoles(...PROGRAM_MANAGE_ROLES), validateParams(programIdSchema), validateBody(programFundingSchema), addProgramFunding);
+programRoutes.patch("/:programId/intake", authorizeRoles(...PROGRAM_MANAGE_ROLES), validateParams(programIdSchema), validateBody(programIntakeSchema), updateProgramIntake);
+programRoutes.post("/:programId/archive", authorizeRoles("SYSTEM_ADMIN"), validateParams(programIdSchema), validateBody(programLifecycleSchema), archiveProgram);
+programRoutes.post("/:programId/restore", authorizeRoles("SYSTEM_ADMIN"), validateParams(programIdSchema), validateBody(programLifecycleSchema), restoreProgram);
 programRoutes.post(
   "/:programId/criteria",
   authorizeRoles(...PROGRAM_MANAGE_ROLES),

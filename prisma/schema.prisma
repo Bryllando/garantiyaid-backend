@@ -42,6 +42,7 @@ enum ProgramStatus {
   ACTIVE
   CLOSED
   CANCELLED
+  ARCHIVED
 }
 
 enum DistributionStatus {
@@ -444,6 +445,9 @@ model Program {
   budgetAmount          Decimal?      @map("budget_amount") @db.Decimal(14, 2)
   applicationStartDate  DateTime?     @map("application_start_date") @db.Date
   applicationEndDate    DateTime?     @map("application_end_date") @db.Date
+  applicationsPaused    Boolean       @default(false) @map("applications_paused")
+  archivedFrom          ProgramStatus? @map("archived_from")
+  archiveReason         String?       @map("archive_reason") @db.VarChar(500)
   requiredDocumentTypes String[]      @default([]) @map("required_document_types")
   otherRequiredDocumentName String?   @map("other_required_document_name") @db.VarChar(150)
   otherRequiredDocumentNames String[] @default([]) @map("other_required_document_names")

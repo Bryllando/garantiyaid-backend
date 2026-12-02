@@ -24,6 +24,8 @@ export const programSelect = {
   budgetAmount: true,
   applicationStartDate: true,
   applicationEndDate: true,
+  applicationsPaused: true,
+  archiveReason: true,
   requiredDocumentTypes: true,
   otherRequiredDocumentName: true,
   otherRequiredDocumentNames: true,

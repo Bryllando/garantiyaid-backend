@@ -1,4 +1,4 @@
-import { decideIdentity } from "../mobile/mobileIdentity.service.js";
+import { decideIdentity, identityReviewEvidence } from "../mobile/mobileIdentity.service.js";
 import { publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { Router } from "express";
 import { z } from "zod";
@@ -26,6 +26,7 @@ const listSchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
 }).strict();
+const staffListSchema = listSchema.extend({ identity: z.literal("MATCHED").optional() });
 const paramsSchema = z.object({ accountId: z.uuid() });
 const intakeParams = z.object({ intakeId: z.uuid() });
 const intakeRevision = z.int().positive().optional();
@@ -120,10 +121,12 @@ export const staffMobileAccountRoutes = Router();
 staffMobileAccountRoutes.use(authenticateStaff, authorizeRoles(...BENEFICIARY_CREATE_ROLES));
 staffMobileAccountRoutes.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
 
-staffMobileAccountRoutes.get("/", validateQuery(listSchema), asyncHandler(async (req, res) => {
-  const { status, page, pageSize } = req.validatedQuery;
+staffMobileAccountRoutes.get("/", validateQuery(staffListSchema), asyncHandler(async (req, res) => {
+  const { status, identity, page, pageSize } = req.validatedQuery;
   const scope = beneficiaryAccessScope(req.staffUser);
-  const where = { status, ...(status === "LINKED" ? { beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } } } : scope) };
+  const where = { status, ...(status === "LINKED" ? {
+    beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } }, ...(identity && { identityStatus: identity }),
+  } : scope) };
   const [accounts, total] = await Promise.all([
     prisma.mobileBeneficiaryAccount.findMany({ where, select: staffAccountSelect, orderBy: [{ createdAt: "asc" }, { accountId: "asc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.mobileBeneficiaryAccount.count({ where }),
@@ -186,9 +189,11 @@ staffMobileAccountRoutes.post("/intakes/:intakeId/burial-review", validateParams
 staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncHandler(async (req, res) => {
   const scope = beneficiaryAccessScope(req.staffUser);
   const account = await prisma.mobileBeneficiaryAccount.findFirst({ where: { accountId: req.validatedParams.accountId,
-    OR: [{ status: { not: "LINKED" }, ...scope }, { status: "LINKED", beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } } }] }, select: staffAccountSelect });
+    OR: [{ status: { not: "LINKED" }, ...scope }, { status: "LINKED", beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } } }] }, select: { ...staffAccountSelect, identityConsentId: true } });
   if (!account) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
-  res.json({ success: true, data: { account: staffAccountResponse(account) } });
+  const { identityConsentId, ...publicAccount } = account;
+  const identityEvidence = account.status === "LINKED" ? await identityReviewEvidence({ ...publicAccount, identityConsentId }) : null;
+  res.json({ success: true, data: { account: { ...staffAccountResponse(publicAccount), identityEvidence } } });
 }));
 
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {

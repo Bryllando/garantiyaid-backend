@@ -33,14 +33,14 @@ export const listMobileDocumentRequirements = asyncHandler(async (req, res) => {
   const result = await prisma.$transaction(async tx => {
     const total = await tx.program.count({ where });
     const programs = await tx.program.findMany({ where, select: { programId: true, programCode: true, programName: true,
-      status: true, applicationStartDate: true, applicationEndDate: true, requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true },
+      status: true, applicationStartDate: true, applicationEndDate: true, applicationsPaused: true, requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true },
       orderBy: [{ programName: "asc" }, { programId: "asc" }], skip: (page - 1) * pageSize, take: pageSize });
     return { programs: programs.map(program => {
       const names = program.otherRequiredDocumentNames.length ? program.otherRequiredDocumentNames
         : program.otherRequiredDocumentName ? [program.otherRequiredDocumentName] : [];
       const acceptingApplications = programAcceptsEnrollment(program, today);
       // Released mobile builds use "active" as their application-picker filter.
-      const status = program.status === "ACTIVE" && !acceptingApplications ? "closed" : program.status.toLowerCase();
+      const status = program.status === "ARCHIVED" || (program.status === "ACTIVE" && !acceptingApplications) ? "closed" : program.status.toLowerCase();
       return { id: program.programId, code: program.programCode, name: program.programName, status, acceptingApplications,
         requirements: program.requiredDocumentTypes.flatMap(type => type === "OTHER" && names.length
           ? names.map(documentName => ({ docType: "other", documentName })) : [{ docType: type.toLowerCase(), documentName: null }]) };

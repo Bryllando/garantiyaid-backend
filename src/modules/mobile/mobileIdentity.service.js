@@ -9,11 +9,32 @@ const activeConsent = (beneficiaryId, consentId) => ({
   beneficiaryId, consentId, recordedByBeneficiaryId: beneficiaryId, consentGiven: true, revokedAt: null,
   retentionUntil: { gt: new Date() },
 });
+const portraitTypes = ["VALID_ID", "PWD_ID", "SENIOR_CITIZEN_ID"];
 const portraitWhere = (beneficiaryId, documentId) => ({
-  beneficiaryId, documentId, documentType: { in: ["VALID_ID","PWD_ID","SENIOR_CITIZEN_ID"] },
+  beneficiaryId, documentId, documentType: { in: portraitTypes },
   reviewStatus: { in: ["SUBMITTED","ACCEPTED"] },
 });
 const conflict = () => new AppError(409, "IDENTITY_REVIEW_CHANGED", "The identity or evidence changed. Refresh before continuing.");
+
+export async function identityReviewEvidence(account) {
+  const { beneficiaryId, identityDocumentId, identityConsentId, identityStatus } = account;
+  if (!beneficiaryId || !identityDocumentId) return null;
+  const [document, consent] = await Promise.all([
+    prisma.beneficiaryDocument.findFirst({
+      where: { beneficiaryId, documentId: identityDocumentId },
+      select: { documentId: true, documentType: true, originalFileName: true, reviewStatus: true },
+    }),
+    identityStatus === "MATCHED" && identityConsentId ? prisma.biometricConsent.findFirst({
+      where: activeConsent(beneficiaryId, identityConsentId), select: { consentId: true },
+    }) : null,
+  ]);
+  return {
+    document,
+    consentActive: Boolean(consent),
+    canApprove: account.beneficiary?.status === "ACTIVE" && identityStatus === "MATCHED" && Boolean(consent)
+      && document?.reviewStatus === "ACCEPTED" && portraitTypes.includes(document.documentType),
+  };
+}
 
 export async function submitIdentity(session, { documentId, consentId }, selfie) {
   const { beneficiaryId, link } = session.account;

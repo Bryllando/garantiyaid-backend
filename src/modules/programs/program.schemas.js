@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BENEFICIARY_DOCUMENT_TYPES } from "../documents/beneficiaryDocument.constants.js";
 
-const programStatuses = ["DRAFT", "ACTIVE", "CLOSED", "CANCELLED"];
+const programStatuses = ["DRAFT", "ACTIVE", "CLOSED", "CANCELLED", "ARCHIVED"];
 const criterionFields = ["AGE", "SEX", "BARANGAY_ID", "DOCUMENT_TYPE", "MANUAL_REVIEW"];
 const criterionOperators = [
   "EQUALS",
@@ -80,6 +80,14 @@ export const updateProgramSchema = z.object(programFields).partial().strict().re
 export const programIdSchema = z.object({
   programId: z.uuid(),
 }).strict();
+
+const managementReason = z.string().trim().min(5).max(500);
+export const programLifecycleSchema = z.object({ reason: managementReason }).strict();
+export const programFundingSchema = z.object({ amount: budgetAmount, reference: managementReason, requestId: z.uuid() }).strict();
+export const programIntakeSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("PAUSE") }).strict(),
+  z.object({ action: z.literal("RESUME"), applicationStartDate: optionalDateOnly, applicationEndDate: optionalDateOnly }).strict(),
+]);
 
 export const programCriterionParamsSchema = z.object({
   programId: z.uuid(),

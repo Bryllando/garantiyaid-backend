@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import prisma from "../../lib/prisma.js";
+import generated from "../../generated/prisma/index.js";
 import { AppError } from "../../utils/AppError.js";
 import { distributionAccessWhere } from "./distribution.policy.js";
 
@@ -215,9 +216,11 @@ export function assertProgramBudgetAvailable({ budgetAmount, allocatedAmount, re
     return;
   }
 
-  const budget = Number(budgetAmount);
-  const allocated = Number(allocatedAmount ?? 0);
-  if (allocated + requestedAmount > budget) {
+  const { Decimal } = generated.Prisma;
+  const budget = new Decimal(budgetAmount);
+  const allocated = new Decimal(allocatedAmount ?? 0);
+  const requested = new Decimal(requestedAmount).toDecimalPlaces(2);
+  if (allocated.plus(requested).gt(budget)) {
     throw new AppError(
       409,
       "PROGRAM_BUDGET_EXCEEDED",
@@ -225,8 +228,8 @@ export function assertProgramBudgetAvailable({ budgetAmount, allocatedAmount, re
       {
         budgetAmount: budget.toFixed(2),
         allocatedAmount: allocated.toFixed(2),
-        requestedAmount: requestedAmount.toFixed(2),
-        remainingAmount: Math.max(0, budget - allocated).toFixed(2),
+        requestedAmount: requested.toFixed(2),
+        remainingAmount: Decimal.max(0, budget.minus(allocated)).toFixed(2),
       },
     );
   }
@@ -394,15 +397,30 @@ export async function getDistributionAllocationMutationRecordOrThrow(
   return allocation;
 }
 
+const committedAllocationStatuses = ["PENDING", "ALLOCATED", "CLAIMED"];
+
 export async function activeProgramAllocatedAmount(programId, database = prisma) {
   const aggregate = await database.distributionAllocation.aggregate({
     where: {
       distribution: { programId },
-      allocationStatus: { in: ["PENDING", "ALLOCATED", "CLAIMED"] },
+      allocationStatus: { in: committedAllocationStatuses },
     },
     _sum: { amount: true },
   });
   return aggregate._sum.amount ?? 0;
+}
+
+export async function committedProgramAmounts(programIds, database = prisma) {
+  if (!programIds.length) return new Map();
+  const { Prisma } = generated;
+  const records = await database.$queryRaw`
+    SELECT d.program_id AS "programId", SUM(a.amount) AS amount
+    FROM "distribution_allocations" a
+    JOIN "distributions" d ON d.distribution_id = a.distribution_id
+    WHERE d.program_id IN (${Prisma.join(programIds.map(id => Prisma.sql`${id}::uuid`))})
+      AND a.allocation_status::text IN (${Prisma.join(committedAllocationStatuses)})
+    GROUP BY d.program_id`;
+  return new Map(records.map(({ programId, amount }) => [programId, amount]));
 }
 
 export async function assertDistributionAllocationFieldsUnlocked(

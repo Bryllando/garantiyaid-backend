@@ -80,6 +80,7 @@ export const distributionScheduleParentSelect = {
   programId: true,
   barangayId: true,
   status: true,
+  program: { select: { status: true } },
 };
 
 export function distributionScheduleToResponse(schedule) {

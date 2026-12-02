@@ -38,7 +38,7 @@ export async function validateBeneficiaryImport(rows, actor, database = prisma) 
   const barangays = await database.barangay.findMany({ where: { barangayId: { in: barangayIds }, isActive: true }, select: { barangayId: true, barangayName: true, city: true, serviceAreas: true } });
   const activeBarangays = new Map(barangays.map(item => [item.barangayId, item]));
   const programIds = [...new Set(checked.map(row => row.programId).filter(value => z.uuid().safeParse(value).success))];
-  const programs = programIds.length ? await database.program.findMany({ where: { programId: { in: programIds } }, select: { programId: true, programName: true, programCode: true, status: true, requiredDocumentTypes: true, applicationStartDate: true, applicationEndDate: true } }) : [];
+  const programs = programIds.length ? await database.program.findMany({ where: { programId: { in: programIds } }, select: { programId: true, programName: true, programCode: true, status: true, requiredDocumentTypes: true, applicationStartDate: true, applicationEndDate: true, applicationsPaused: true } }) : [];
   const programMap = new Map(programs.map(program => [program.programId, program]));
   const existing = [];
   // Bound each query's identity predicates, even when reviewing a 5,000-row file.
