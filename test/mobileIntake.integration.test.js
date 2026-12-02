@@ -409,6 +409,34 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request(`${programPath}/intake`, dswd.token, resume, "PATCH")).status, 200);
   assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.acceptingApplications, true);
 
+  await t.test("Reopen a cancelled program and discard an unused draft without changing enrollments", async () => {
+    const eventPath = `/distributions/${event.distributionId}`;
+    assert.equal((await request(`${programPath}/cancel`, admin.token, {})).data.program.status, "CANCELLED");
+    assert.equal((await request(`${eventPath}/open`, admin.token, {})).error?.code, "DISTRIBUTION_PROGRAM_CANCELLED");
+    assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.acceptingApplications, false);
+
+    const reopen = { ...resume, action: "REOPEN", reason: "The assistance office authorized a new application period." };
+    assert.equal((await request(`${programPath}/intake`, dswd.token, reopen, "PATCH")).error?.code, "PROGRAM_REOPEN_FORBIDDEN");
+    assert.equal((await request(`${programPath}/intake`, admin.token, { ...reopen, reason: "" }, "PATCH")).status, 400);
+    assert.equal((await request(`${programPath}/intake`, admin.token, { ...reopen, applicationEndDate: "2000-02-01" }, "PATCH")).error?.code, "PROGRAM_APPLICATION_CLOSED");
+    assert.equal((await request(`${programPath}/intake`, admin.token, reopen, "PATCH")).data.program.status, "ACTIVE");
+    assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.acceptingApplications, true);
+    const reopenedAudit = await prisma.auditLog.findFirstOrThrow({ where: { recordId: budgetProgramId, action: "PROGRAM_REOPENED" } });
+    assert.equal(reopenedAudit.userId, admin.user.userId);
+    assert.equal(reopenedAudit.details.reason, reopen.reason);
+
+    const eligibility = async distributionId => (await request(`/distributions/${distributionId}/eligible-enrollments`, admin.token)).data;
+    assert.equal((await eligibility(event.distributionId)).summary.approvedInBarangayCount, 2);
+    assert.equal((await eligibility(event.distributionId)).pagination.total, 0);
+    const adjacentEvent = await prisma.distribution.create({ data: { programId: budgetProgramId, barangayId: barangays[1].barangayId,
+      createdById: admin.user.userId, title: "Neighbouring barangay fixture", distributionDate: event.distributionDate,
+      startTime: event.startTime, endTime: event.endTime, location: "Fixture hall", slotDurationMinutes: 60, status: "DRAFT" } });
+    assert.equal((await eligibility(adjacentEvent.distributionId)).summary.approvedInBarangayCount, 0);
+    assert.equal((await request(`${eventPath}/cancel`, admin.token, {})).data.distribution.status, "CANCELLED");
+    assert.equal(await prisma.distributionAllocation.count({ where: { distributionId: event.distributionId, allocationStatus: "CANCELLED" } }), 2);
+    assert.equal(await prisma.enrollment.count({ where: { programId: budgetProgramId, status: "APPROVED" } }), 2);
+  });
+
   await t.test("Admin moves the existing record to the verified number and revokes the old login", async () => {
     const password = { newPassword: "FixtureOnly2026" };
     assert.equal((await request(`${base}/password`, mobile, password, "PUT")).status, 200);

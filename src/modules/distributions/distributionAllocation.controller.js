@@ -119,23 +119,21 @@ export const listEligibleDistributionEnrollments = asyncHandler(async (req, res)
   );
 
   const coveredServiceAreas = distributionCoveredServiceAreas(distribution);
-  const baseWhere = {
+  const approvedInBarangayWhere = {
     programId: distribution.programId,
     status: "APPROVED",
-    beneficiary: {
-      barangayId: distribution.barangayId,
-      status: "ACTIVE",
-      ...(coveredServiceAreas.length > 0 ? {
-        sitioPurok: { in: coveredServiceAreas },
-      } : {}),
-    },
+    beneficiary: { barangayId: distribution.barangayId, status: "ACTIVE" },
+  };
+  const baseWhere = {
+    ...approvedInBarangayWhere,
+    ...(coveredServiceAreas.length && { beneficiary: { ...approvedInBarangayWhere.beneficiary, sitioPurok: { in: coveredServiceAreas } } }),
     allocations: { none: { distributionId } },
   };
   const where = {
     ...baseWhere,
     ...buildEligibleEnrollmentSearchWhere(search),
   };
-  const [enrollments, total, coverageRows] = await Promise.all([
+  const [enrollments, total, coverageRows, approvedInBarangayCount] = await Promise.all([
     prisma.enrollment.findMany({
       where,
       select: eligibleEnrollmentSelect,
@@ -152,6 +150,7 @@ export const listEligibleDistributionEnrollments = asyncHandler(async (req, res)
       where: baseWhere,
       select: { beneficiary: { select: { sitioPurok: true } } },
     }),
+    prisma.enrollment.count({ where: approvedInBarangayWhere }),
   ]);
   const serviceAreaCounts = new Map();
   let unspecifiedServiceAreaCount = 0;
@@ -170,6 +169,7 @@ export const listEligibleDistributionEnrollments = asyncHandler(async (req, res)
       enrollments,
       allocationAmount: distribution.program.grantAmount?.toString() ?? null,
       summary: {
+        approvedInBarangayCount,
         serviceAreas: [...serviceAreaCounts.entries()]
           .map(([name, count]) => ({ name, count }))
           .sort((left, right) => left.name.localeCompare(right.name, "en-PH")),

@@ -87,6 +87,7 @@ export const programFundingSchema = z.object({ amount: budgetAmount, reference: 
 export const programIntakeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("PAUSE") }).strict(),
   z.object({ action: z.literal("RESUME"), applicationStartDate: optionalDateOnly, applicationEndDate: optionalDateOnly }).strict(),
+  z.object({ action: z.literal("REOPEN"), applicationStartDate: optionalDateOnly, applicationEndDate: optionalDateOnly, reason: managementReason }).strict(),
 ]);
 
 export const programCriterionParamsSchema = z.object({

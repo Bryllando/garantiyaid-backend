@@ -144,8 +144,9 @@ export const addProgramFunding = asyncHandler(async (req, res) => {
       }
       return existing;
     }
-    if (!["ACTIVE", "CLOSED"].includes(existing.status)) {
-      throw new AppError(409, "PROGRAM_FUNDING_UNAVAILABLE", "Additional funding can be recorded for active or closed programs.");
+    const fundingCancelledProgram = existing.status === "CANCELLED" && req.staffUser.role === "SYSTEM_ADMIN";
+    if (!["ACTIVE", "CLOSED"].includes(existing.status) && !fundingCancelledProgram) {
+      throw new AppError(409, "PROGRAM_FUNDING_UNAVAILABLE", "Funding can be recorded for active or closed programs. A System Administrator can also add approved funding before reopening a cancelled program.");
     }
     const budget = new Decimal(existing.budgetAmount ?? 0);
     const total = budget.plus(addition);
@@ -166,12 +167,17 @@ export const addProgramFunding = asyncHandler(async (req, res) => {
 
 export const updateProgramIntake = asyncHandler(async (req, res) => {
   const { programId } = req.validatedParams;
-  const { action, applicationStartDate, applicationEndDate } = req.validatedBody;
+  const { action, applicationStartDate, applicationEndDate, reason } = req.validatedBody;
   const pause = action === "PAUSE";
+  const reopen = action === "REOPEN";
+  if (reopen && req.staffUser.role !== "SYSTEM_ADMIN") {
+    throw new AppError(403, "PROGRAM_REOPEN_FORBIDDEN", "Only a System Administrator can reopen a cancelled program.");
+  }
   const program = await runProgramTransaction(async (tx) => {
     const existing = await getProgramOrThrow(programId, req.staffUser, tx);
-    if (existing.status !== "ACTIVE" && (pause || existing.status !== "CLOSED")) {
-      throw new AppError(409, "PROGRAM_INTAKE_UNAVAILABLE", "Only an active program can pause intake. Active or closed programs can resume intake.");
+    const allowedStatuses = reopen ? ["CANCELLED"] : pause ? ["ACTIVE"] : ["ACTIVE", "CLOSED"];
+    if (!allowedStatuses.includes(existing.status)) {
+      throw new AppError(409, "PROGRAM_INTAKE_UNAVAILABLE", "Check the program status and choose an available action.");
     }
     if (pause && existing.applicationsPaused) return existing;
     const dates = {
@@ -187,15 +193,21 @@ export const updateProgramIntake = asyncHandler(async (req, res) => {
       if (remaining.lte(0) || (existing.grantAmount != null && remaining.lt(existing.grantAmount))) {
         throw new AppError(409, "PROGRAM_FUNDING_INSUFFICIENT", "Record enough approved funding for a new allocation before resuming intake.");
       }
+      if (reopen) {
+        if (existing.grantAmount != null && new Decimal(existing.grantAmount).lte(0)) throw new AppError(409, "INVALID_PROGRAM_BUDGET", "The configured grant amount must be greater than zero.");
+        if (!existing.criteria.length) throw new AppError(409, "PROGRAM_CRITERIA_REQUIRED", "An eligibility criterion is required to reopen this program.");
+        await assertProgramCriteriaValid(existing.criteria, tx);
+      }
       if (existing.status === "ACTIVE" && !existing.applicationsPaused
         && String(existing.applicationStartDate) === String(dates.applicationStartDate) && String(existing.applicationEndDate) === String(dates.applicationEndDate)) return existing;
     }
     const program = await tx.program.update({ where: { programId },
       data: pause ? { applicationsPaused: true } : { ...dates, status: "ACTIVE", applicationsPaused: false }, select: programSelect });
     await tx.auditLog.create({ data: {
-      userId: req.auth.userId, action: pause ? "PROGRAM_APPLICATIONS_PAUSED" : "PROGRAM_APPLICATIONS_RESUMED", entityAffected: "PROGRAM", recordId: programId,
+      userId: req.auth.userId, action: reopen ? "PROGRAM_REOPENED" : pause ? "PROGRAM_APPLICATIONS_PAUSED" : "PROGRAM_APPLICATIONS_RESUMED", entityAffected: "PROGRAM", recordId: programId,
       ipAddress: clientIpAddress(req), details: { previousStatus: existing.status, status: program.status,
-        applicationStartDate: program.applicationStartDate?.toISOString() ?? null, applicationEndDate: program.applicationEndDate?.toISOString() ?? null },
+        applicationStartDate: program.applicationStartDate?.toISOString() ?? null, applicationEndDate: program.applicationEndDate?.toISOString() ?? null,
+        ...(reopen && { reason }) },
     } });
     return program;
   });
