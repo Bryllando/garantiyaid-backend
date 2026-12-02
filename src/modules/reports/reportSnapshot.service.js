@@ -46,6 +46,12 @@ export function reportFacts(report) {
   const fact = (id, label, explanation) => ({ id, label, explanation });
   if (coverage.type === "SUMMARY") {
     const beneficiaries = data.beneficiaries;
+    const deliveryMode = data.distribution.deliveryMode;
+    const delivery = deliveryMode === "PHYSICAL_CASH"
+      ? "DSWD records the approved cash credit. Barangay staff record the cash handover at the pickup counter."
+      : deliveryMode === "PHYSICAL_GOODS"
+        ? "Barangay staff record goods handovers. Recorded package quantities include voided claims. Use the release log to review any returned goods."
+        : "DSWD records historical simulated wallet credits. These entries represent a simulation of the credit process.";
     const allocations = Object.entries(beneficiaries.allocationStatusCounts ?? {}).filter(([status]) => status !== "CANCELLED").reduce((total, [, value]) => total + value, 0);
     return [
       fact("completion", "Assistance completion", `${count(beneficiaries.claimedCount)} claims are recorded as claimed. Completion is ${beneficiaries.claimCompletionPercentage}% of ${count(allocations)} non-cancelled allocations.`),
@@ -53,7 +59,7 @@ export function reportFacts(report) {
       fact("attendance", "Attendance", `${count(beneficiaries.checkedInCount)} schedules are checked in. Attendance and identity checks are stages before a recorded handover or wallet credit.`),
       fact("capacity", "Queue capacity", `${count(data.slots.activeQueueCount)} active queue entries use ${count(data.slots.totalCapacity)} available places (${data.slots.capacityUtilizationPercentage}%).`),
       fact("exceptions", "Exceptions for review", `${count(report.supportingReports.ANOMALIES.data.summary.total)} exception records cover QR attempts, face checks, duplicate flags, and transaction exceptions. Review individual records because retries and reversals may also appear.`),
-      fact("delivery", "Delivery and accountability", data.distribution.deliveryMode === "PHYSICAL_GOODS" ? "Barangay staff record physical handovers. Recorded package quantities include voided claims, and a void does not record returned goods." : "DSWD records simulated wallet credits. Amounts describe the internal prototype ledger and no real funds are transferred."),
+      fact("delivery", "Delivery and accountability", delivery),
     ];
   }
   if (coverage.type === "CLAIMS") return [
@@ -75,7 +81,7 @@ export function reportFacts(report) {
   ];
   return [
     fact("coverage", "Financial coverage", `${count(data.pagination.total)} distribution events match the selected event dates and status. Totals include every matching event.`),
-    fact("funds", "Simulated fund utilization", `Allocated PHP ${data.totals.allocatedAmount}; net credited PHP ${data.totals.netCreditedAmount}; remaining PHP ${data.totals.remainingAmount}. Net credit accounts for completed reversals.`),
-    fact("simulation", "Simulation disclosure", "These amounts describe the internal prototype ledger. No real funds are transferred."),
+    fact("funds", "Assistance ledger totals", `Allocated PHP ${data.totals.allocatedAmount}; net credited PHP ${data.totals.netCreditedAmount}; remaining PHP ${data.totals.remainingAmount}. Net credit accounts for completed reversals.`),
+    fact("simulation", "Ledger scope", "The totals describe ledger entries. Consult handover records for cash and goods actually released."),
   ];
 }

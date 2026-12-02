@@ -420,7 +420,7 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
       status: "COMPLETED",
       balanceBefore,
       balanceAfter: wallet.balance,
-      description: description ?? "Verified benefit credited to the simulated wallet.",
+      description: description ?? (cashPickup ? "Approved cash pickup credit recorded." : "Verified benefit credited to the simulated wallet."),
     },
     select: transactionMutationSelect,
   });

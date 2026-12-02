@@ -80,6 +80,9 @@ test("summary packages share one database snapshot and include every supporting 
   for (const supporting of Object.values(report.supportingReports)) assert.equal(supporting.generatedAt, report.generatedAt);
   assert.equal(report.supportingReports.FUNDS.data.distributions.length, 1);
   assert.match(reportFacts(report).find(fact => fact.id === "completion").explanation, /0 claims.*0.00%.*0 non-cancelled/);
+  const deliveryFact = (deliveryMode) => reportFacts({ ...report, data: { ...report.data, distribution: { ...report.data.distribution, deliveryMode } } }).find(fact => fact.id === "delivery").explanation;
+  assert.match(deliveryFact("PHYSICAL_CASH"), /cash handover at the pickup counter/);
+  assert.match(deliveryFact("SIMULATED_WALLET"), /simulated wallet credits/);
   await assert.rejects(generateReportSnapshot({ scope: { type: "SUMMARY", distributionId }, filters: {} }, { role: "BARANGAY_FACILITATOR" }, database), { code: "FORBIDDEN" });
 });
 

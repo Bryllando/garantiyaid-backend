@@ -7,7 +7,7 @@ export const SIMULATION_DISCLOSURE = Object.freeze({
   simulated: true,
   realFundsMoved: false,
   externalPaymentRailConnected: false,
-  message: "Prototype ledger simulation only; this is not a bank, e-wallet, cash-out, or government fund release.",
+  message: "Assistance ledger record. Use the physical handover record to confirm any cash or goods released.",
 });
 
 export const beneficiaryWalletSelect = {

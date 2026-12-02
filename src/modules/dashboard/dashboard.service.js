@@ -9,7 +9,7 @@ import {
 } from "./dashboard.policy.js";
 
 export const PHILIPPINE_TIME_ZONE = "Asia/Manila";
-export const REPORT_DISCLAIMER = "Prototype compliance-review report only; not an official COA-certified report.";
+export const REPORT_DISCLAIMER = "For authorized review. Use COA-certified records where certification is required.";
 
 const QR_SUCCESS_RESULTS = new Set(["VERIFIED", "PENDING_BIOMETRIC"]);
 const QR_ANOMALY_RESULTS = Object.freeze([
