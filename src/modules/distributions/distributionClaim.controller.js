@@ -18,6 +18,7 @@ import {
   assertQrVerificationConfigured,
   assertQrTokenReissuable,
   assertQrTokenRevocable,
+  awaitsFaceAfterQr,
   buildClaimSearchWhere,
   buildQrSearchWhere,
   buildQrStatusWhere,
@@ -529,12 +530,6 @@ export const reissueQrToken = asyncHandler(async (req, res) => {
   });
 });
 
-function assertBiometricBeforeQr(distribution, beneficiaryId) {
-  if (distribution.verificationRequirement === "QR_AND_BIOMETRIC") {
-    throw new AppError(409, "BIOMETRIC_REQUIRED_BEFORE_QR", "Complete the beneficiary's live face verification before confirming this QR.", { beneficiaryId });
-  }
-}
-
 export const previewQrClaim = asyncHandler(async (req, res) => {
   assertClaimVerifyAllowed(req.staffUser);
   const { distributionId } = req.validatedParams;
@@ -570,11 +565,16 @@ export const previewQrClaim = asyncHandler(async (req, res) => {
     }),
     prisma.claim.findUnique({
       where: { beneficiaryId_distributionId: { distributionId, beneficiaryId: qrToken.beneficiaryId } },
-      select: { claimId: true, claimStatus: true, biometricVerified: true, qrVerified: true },
+      select: { claimId: true, claimStatus: true, biometricVerified: true, qrVerified: true, isDuplicateFlag: true },
     }),
   ]) : [null, null, null];
   const outcome = qrClaimPreviewOutcome({ distribution, qrToken, schedule, allocation, existingClaim });
 
+  if (outcome.code === "QR_FACE_CHECK_PENDING") {
+    throw new AppError(outcome.statusCode, outcome.code, outcome.message, {
+      claimId: existingClaim.claimId, beneficiaryId: qrToken.beneficiaryId,
+    });
+  }
   if (!outcome.ok) {
     const scanLogId = await runQrTransaction((tx) => createScanAttempt(tx, req, {
       distributionId,
@@ -589,8 +589,6 @@ export const previewQrClaim = asyncHandler(async (req, res) => {
       ...(existingClaim ? { claimId: existingClaim.claimId } : {}),
     });
   }
-
-  if (!existingClaim) assertBiometricBeforeQr(distribution, qrToken.beneficiaryId);
 
   await prisma.auditLog.create({
     data: {
@@ -693,8 +691,13 @@ export const verifyQrClaim = asyncHandler(async (req, res) => {
             distributionId,
           },
         },
-        select: { claimId: true },
+        select: { claimId: true, claimStatus: true, qrVerified: true, biometricVerified: true, isDuplicateFlag: true },
       });
+      if (awaitsFaceAfterQr(distribution, claim)) {
+        throw new AppError(409, "QR_FACE_CHECK_PENDING", "The QR check is already saved. Complete the live face check for this claim.", {
+          claimId: claim.claimId, beneficiaryId: qrToken.beneficiaryId,
+        });
+      }
       if (claim) {
         await tx.claim.update({
           where: { claimId: claim.claimId },
@@ -903,7 +906,7 @@ export const verifyQrClaim = asyncHandler(async (req, res) => {
           { scanLogId },
         );
       } else {
-        assertBiometricBeforeQr(distribution, qrToken.beneficiaryId);
+        const needsFace = distribution.verificationRequirement === "QR_AND_BIOMETRIC";
         const createdClaim = await tx.claim.create({
           data: {
             beneficiaryId: qrToken.beneficiaryId,
@@ -911,8 +914,8 @@ export const verifyQrClaim = asyncHandler(async (req, res) => {
             scheduleId: schedule.scheduleId,
             verifiedById: req.auth.userId,
             allocationId: allocation.allocationId,
-            claimStatus: "VERIFIED",
-            verifiedAt: now,
+            claimStatus: needsFace ? "PENDING" : "VERIFIED",
+            verifiedAt: needsFace ? null : now,
             verificationMethod: distribution.verificationRequirement,
             biometricVerified: false,
             qrVerified: true,
@@ -945,13 +948,13 @@ export const verifyQrClaim = asyncHandler(async (req, res) => {
           submittedTokenHash,
           qrTokenId: qrToken.qrTokenId,
           claimId: createdClaim.claimId,
-          scanResult: "VERIFIED",
+          scanResult: needsFace ? "PENDING_BIOMETRIC" : "VERIFIED",
           deviceInfo,
         });
         await tx.auditLog.create({
           data: {
             userId: req.auth.userId,
-            action: "CLAIM_VERIFIED_BY_QR",
+            action: needsFace ? "CLAIM_AWAITING_BIOMETRIC" : "CLAIM_VERIFIED_BY_QR",
             entityAffected: "CLAIM",
             recordId: createdClaim.claimId,
             ipAddress: clientIpAddress(req),
@@ -971,10 +974,10 @@ export const verifyQrClaim = asyncHandler(async (req, res) => {
           success: true,
           data: {
             claim: claimMutationToResponse(createdClaim),
-            verificationComplete: true,
-            nextRequiredVerification: null,
+            verificationComplete: !needsFace,
+            nextRequiredVerification: needsFace ? "BIOMETRIC" : null,
             walletTransactionCreated: false,
-            nextPhase: distribution.deliveryMode === "PHYSICAL_GOODS"
+            nextPhase: needsFace ? "BIOMETRIC_VERIFICATION" : distribution.deliveryMode === "PHYSICAL_GOODS"
               ? "PHYSICAL_ASSISTANCE_RELEASE"
               : "SIMULATED_WALLET_SETTLEMENT",
           },

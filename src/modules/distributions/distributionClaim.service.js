@@ -296,9 +296,17 @@ export function effectiveQrStatus(qrToken, now = new Date()) {
   return qrToken.qrStatus;
 }
 
+export function awaitsFaceAfterQr(distribution, claim) {
+  return distribution.verificationRequirement === "QR_AND_BIOMETRIC"
+    && claim?.claimStatus === "PENDING" && claim.qrVerified && !claim.biometricVerified && !claim.isDuplicateFlag;
+}
+
 export function qrClaimPreviewOutcome({ distribution, qrToken, schedule, allocation, existingClaim, now = new Date() }) {
   if (!qrToken) return { ok: false, statusCode: 404, code: "INVALID_QR_TOKEN", message: "The QR credential is invalid for this distribution event.", scanResult: "INVALID_TOKEN" };
   const status = effectiveQrStatus(qrToken, now);
+  if (status === "USED" && awaitsFaceAfterQr(distribution, existingClaim)) {
+    return { ok: false, statusCode: 409, code: "QR_FACE_CHECK_PENDING", message: "The QR check is already saved. Complete the live face check for this claim." };
+  }
   if (status === "USED") return { ok: false, statusCode: 409, code: "QR_TOKEN_ALREADY_USED", message: "This QR credential has already been used.", scanResult: "DUPLICATE" };
   if (status === "REVOKED") return { ok: false, statusCode: 409, code: "QR_TOKEN_REVOKED", message: "This QR credential has been revoked.", scanResult: "REVOKED" };
   if (status === "EXPIRED") return { ok: false, statusCode: 410, code: "QR_TOKEN_EXPIRED", message: "This QR credential has expired.", scanResult: "EXPIRED" };

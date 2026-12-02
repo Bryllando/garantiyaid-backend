@@ -109,6 +109,9 @@ export async function publishPhysicalReleaseResult(distributionId, result) {
 }
 
 function qrOutcome(result) {
+  if (claimFromResult(result)) {
+    return result.responseBody.data.verificationComplete === false ? "PENDING_BIOMETRIC" : "VERIFIED";
+  }
   const errorCode = resultError(result)?.code;
   return {
     INVALID_QR_TOKEN: "INVALID_TOKEN",
@@ -118,7 +121,7 @@ function qrOutcome(result) {
     DUPLICATE_CLAIM: "DUPLICATE",
     SCHEDULE_NOT_CLAIMABLE: "INVALID_SCHEDULE",
     ALLOCATION_NOT_CLAIMABLE: "INVALID_ALLOCATION",
-  }[errorCode] ?? (claimFromResult(result) ? "VERIFIED" : "REJECTED");
+  }[errorCode] ?? "REJECTED";
 }
 
 export async function publishQrVerificationResult(distributionId, result) {

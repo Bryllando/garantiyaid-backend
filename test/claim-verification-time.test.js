@@ -129,15 +129,9 @@ test('QR-only completion records a stable time across replay and a later duplica
   assert.equal(state.claim().verifiedAt.toISOString(), verifiedAt);
 });
 
-test('combined verification requires face first and leaves a premature QR unused for the same retry', async () => {
+test('combined verification can still finish with QR after the face check', async () => {
   const state = fixture('QR_AND_BIOMETRIC');
   const key = randomUUID();
-  await assert.rejects(invoke(previewQrClaim), { code: 'BIOMETRIC_REQUIRED_BEFORE_QR' });
-  await assert.rejects(invoke(verifyQrClaim, {}, key), { code: 'BIOMETRIC_REQUIRED_BEFORE_QR' });
-  assert.equal(state.token.qrStatus, 'ACTIVE');
-  assert.equal(state.schedule.status, 'SCHEDULED');
-  assert.equal(state.claim(), null);
-
   assert.equal((await invoke(verifyBiometricClaim, { file: capture() })).status, 201);
   assert.equal(state.claim().claimStatus, 'PENDING');
   assert.equal(state.claim().verifiedAt, null);
@@ -149,10 +143,33 @@ test('combined verification requires face first and leaves a premature QR unused
   assert.ok(state.claim().verifiedAt.getTime() >= before);
 });
 
-test('an existing pending claim from the earlier QR-first workflow can still complete by face', async () => {
-  const state = fixture('QR_AND_BIOMETRIC', { claimStatus: 'PENDING', qrVerified: true, biometricVerified: false });
+test('combined QR confirmation saves one check and requires live face before release', async () => {
+  const state = fixture('QR_AND_BIOMETRIC');
+  const key = randomUUID();
+  const preview = (await invoke(previewQrClaim)).body.data;
+  assert.equal(preview.nextRequiredVerification, 'BIOMETRIC');
+  assert.equal(state.claim(), null);
+  const qr = await invoke(verifyQrClaim, {}, key);
+  assert.equal(qr.status, 201);
+  assert.equal(qr.body.data.verificationComplete, false);
+  assert.equal(qr.body.data.walletTransactionCreated, false);
+  assert.equal(state.claim().qrVerified, true);
+  assert.equal(state.claim().verifiedAt, null);
+  assert.equal(state.schedule.status, 'CHECKED_IN');
+  assert.equal(state.token.qrStatus, 'USED');
+  const claimId = state.claim().claimId;
+  assert.equal((await invoke(verifyQrClaim, {}, key)).body.data.claim.claimId, claimId);
+  await assert.rejects(invoke(previewQrClaim), { code: 'QR_FACE_CHECK_PENDING' });
+  await assert.rejects(invoke(verifyQrClaim), { code: 'QR_FACE_CHECK_PENDING' });
+  assert.equal(state.claim().isDuplicateFlag, false);
+  assert.equal(claimIdentityRequirementSatisfied(state.claim()), false);
+  assert.throws(() => assertPhysicalClaimReleasable(state.claim(), { status: 'OPEN', deliveryMode: 'PHYSICAL_GOODS' }), { code: 'CLAIM_NOT_RELEASABLE' });
+  assert.throws(() => assertClaimCreditable({ ...state.claim(), distribution: { deliveryMode: 'PHYSICAL_CASH' } }), { code: 'CLAIM_NOT_CREDITABLE' });
+
   assert.equal((await invoke(verifyBiometricClaim, { file: capture() })).status, 201);
+  assert.equal(state.claim().claimId, claimId);
   assert.equal(state.claim().claimStatus, 'VERIFIED');
+  assert.equal(claimIdentityRequirementSatisfied(state.claim()), true);
 });
 
 test('face-only records completion, while face plus signature waits for the signature', async () => {
