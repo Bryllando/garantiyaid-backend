@@ -10,7 +10,7 @@ import { validateBody, validateParams, validateQuery } from "../../middleware/va
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
-import { closeMobileSessionSockets } from "../../realtime/socket.js";
+import { closeMobileSessionSockets, publishMobileAccountUpdated } from "../../realtime/socket.js";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import { authenticateMobile } from "./mobileAccount.auth.js";
 import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.policy.js";
@@ -233,7 +233,7 @@ async function transferLinkedAccount(tx, { existing, intake, beneficiaryId, scop
   await finishIntake(tx, intake, "COMPLETED");
   await tx.auditLog.create({ data: { userId, action: "MOBILE_ACCOUNT_TRANSFERRED", entityAffected: "MOBILE_ACCOUNT", recordId: target.accountId, ipAddress,
     details: { beneficiaryId, requestId: existing.accountId, intakeId: intake.intakeId, faceCheckSource: intake.faceCheck.source, revokedSessions: sessions.length, note } } });
-  return { account, notifications: [], transferredSessions: sessions };
+  return { account, notifications: [], transferredSessions: sessions, mobileLoginId: existing.phoneLogin.accountId };
 }
 
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
@@ -251,7 +251,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
   const scope = beneficiaryAccessScope(req.staffUser);
   const ipAddress = clientIpAddress(req);
   try {
-    const { account, registrationProgram, notifications, transferredSessions = [] } = await prisma.$transaction(async tx => {
+    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId } = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
         ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } },
@@ -312,9 +312,10 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
           ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }) },
       } });
       const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
-      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [] };
+      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId };
     }, { isolationLevel: "Serializable" });
     for (const session of transferredSessions) closeMobileSessionSockets(session.sessionId);
+    publishMobileAccountUpdated(mobileLoginId);
     for (const notice of notifications) publishStaffNotificationCreated(notice);
     res.json({ success: true, data: { account: { ...account, registrationProgram } } });
   } catch (error) {

@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { config } from "dotenv";
 import pg from "pg";
+import { io as connectSocket } from "socket.io-client";
 
 test("private mobile intake, scoped review, biometric match, and burial drafts", {
   skip: process.env.RUN_MOBILE_INTAKE_INTEGRATION !== "1",
@@ -20,9 +21,10 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   await connection.connect();
   await connection.query(`CREATE SCHEMA "${schema}"`);
   const uploadRoot = await mkdtemp(path.join(tmpdir(), "garantiyaid-intake-test-"));
-  let server, prisma;
+  let server, prisma, io;
   t.after(async () => {
-    if (server) await new Promise(resolve => server.close(resolve));
+    if (io) await new Promise(resolve => io.close(resolve));
+    else if (server) await new Promise(resolve => server.close(resolve));
     await prisma?.$disconnect();
     await connection.query(`DROP SCHEMA "${schema}" CASCADE`);
     await connection.end();
@@ -133,7 +135,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request(`${route}/selfie`, facilitator.token)).status, 403);
   assert.equal((await request(`${route}/selfie`, admin.token)).status, 200);
 
-  const { consentId } = await prisma.biometricConsent.create({ data: { beneficiaryId, recordedById: admin.user.userId, consentVersion: "fixture-v1", consentGiven: true, consentedAt: new Date(), retentionUntil: new Date(Date.now() + 60_000) } });
+  const { consentId } = await prisma.biometricConsent.create({ data: { beneficiaryId, recordedById: admin.user.userId, consentVersion: "v1.0", consentGiven: true, consentedAt: new Date(), retentionUntil: new Date(Date.now() + 3_600_000) } });
   await prisma.biometricData.create({ data: { beneficiaryId, consentId, enrolledById: admin.user.userId, insightfaceModel: "ArcFace", faceEmbedding: encryptBiometricTemplate(embedding, beneficiaryId, consentId), livenessPassed: true } });
   const account = (await request(`/mobile-account-requests/${intakeId}`, admin.token)).data.account;
   assert.equal(account.awaitingEvidence, false);
@@ -173,11 +175,9 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(download.status, 200);
   assert.deepEqual(download.data, await image.arrayBuffer());
 
-  const identityConsent = await prisma.biometricConsent.create({ data: { beneficiaryId, recordedByBeneficiaryId: beneficiaryId,
-    consentVersion: "id-selfie-v1", consentGiven: true, consentedAt: new Date(), retentionUntil: new Date(Date.now() + 3_600_000) } });
   const identityCapture = new FormData();
   identityCapture.append("documentId", photoId.documentId);
-  identityCapture.append("consentId", identityConsent.consentId);
+  identityCapture.append("consentId", consentId);
   identityCapture.append("consentVersion", "id-selfie-v1");
   identityCapture.append("faceCapture", image, "selfie.jpg");
   const identity = await request("/mobile/beneficiaries/me/identity", mobile, identityCapture);
@@ -437,7 +437,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     assert.equal(await prisma.enrollment.count({ where: { programId: budgetProgramId, status: "APPROVED" } }), 2);
   });
 
-  await t.test("Admin moves the existing record to the verified number and revokes the old login", async () => {
+  await t.test("Admin moves the existing record to the verified number and revokes the old login", async recovery => {
     const password = { newPassword: "FixtureOnly2026" };
     assert.equal((await request(`${base}/password`, mobile, password, "PUT")).status, 200);
     const replacementNumber = "+639170000003";
@@ -463,10 +463,34 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const matched = await request(`/mobile-account-requests/intakes/${recoveryIntake.intakeId}/face-check`, admin.token, { revision: recoveryIntake.revision, beneficiaryId });
     assert.equal(matched.data?.result, "MATCHED", JSON.stringify(matched.error ?? matched.data));
     const priorRecordCounts = await Promise.all([prisma.enrollment.count({ where: { beneficiaryId } }), prisma.beneficiaryDocument.count({ where: { beneficiaryId } })]);
+    const priorFace = (await request(`${base}/biometrics`, mobile)).data;
+    assert.equal(priorFace.profile.status, "enrolled");
+    assert.equal(priorFace.consent.status, "active");
+    const { attachRealtimeServer } = await import("../src/realtime/socket.js");
+    io = attachRealtimeServer(server);
+    const socketUrl = `http://127.0.0.1:${server.address().port}/mobile`;
+    const socketOptions = { transports: ["websocket"], reconnection: false, forceNew: true };
+    const oldSocket = connectSocket(socketUrl, { ...socketOptions, auth: { token: mobile } });
+    const newSocket = connectSocket(socketUrl, { ...socketOptions, auth: { token: newMobile } });
+    recovery.after(() => { oldSocket.close(); newSocket.close(); });
+    const [oldReady, newReady] = await Promise.all([oldSocket, newSocket].map(socket => once(socket, "realtime.ready", { signal: AbortSignal.timeout(5_000) })));
+    assert.equal(oldReady[0].linked, true);
+    assert.equal(newReady[0].linked, false);
+    const liveResults = Promise.all([
+      once(oldSocket, "disconnect", { signal: AbortSignal.timeout(5_000) }),
+      once(newSocket, "beneficiary.updated", { signal: AbortSignal.timeout(5_000) }),
+    ]);
     const transferResponses = await Promise.all([1, 2].map(() => request(`${recoveryPath}/decision`, admin.token, { ...transfer, intakeRevision: matched.data.revision })));
     assert.deepEqual(transferResponses.map(result => result.status).sort(), [200, 409], JSON.stringify(transferResponses.map(result => result.error)));
+    const [[disconnectReason], [update]] = await liveResults;
+    assert.equal(disconnectReason, "io server disconnect");
+    assert.equal(update.data.type, "MOBILE_ACCOUNT_UPDATED");
     assert.equal((await request(base, newMobile)).data.id, beneficiaryId);
     assert.equal((await request(base, newMobile)).data.identityStatus, "APPROVED");
+    const restoredFace = (await request(`${base}/biometrics`, newMobile)).data;
+    assert.deepEqual(restoredFace.profile, priorFace.profile);
+    assert.equal(restoredFace.consent.id, priorFace.consent.id);
+    assert.equal((await request("/mobile/intakes", newMobile)).data.intakes.some(intake => intake.kind === "REGISTRATION" && intake.status === "CORRECTION"), false);
     assert.equal((await request(base, mobile)).status, 401);
     const relogin = number => request("/mobile/auth/password/login", null, { contactNumber: number, password: password.newPassword });
     const [oldNumberLogin, newNumberLogin] = await Promise.all([relogin(contactNumber), relogin(replacementNumber)]);
@@ -479,5 +503,8 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     assert.equal((await request("/mobile/intakes", oldNumberToken)).data.intakes.length, 0);
     assert.deepEqual(await Promise.all([prisma.enrollment.count({ where: { beneficiaryId } }), prisma.beneficiaryDocument.count({ where: { beneficiaryId } })]), priorRecordCounts);
     assert.equal(await prisma.auditLog.count({ where: { recordId: waiting.accountId, action: "MOBILE_ACCOUNT_TRANSFERRED", userId: admin.user.userId } }), 1);
+    await prisma.biometricConsent.update({ where: { consentId }, data: { retentionUntil: new Date(Date.now() - 1_000) } });
+    assert.equal((await request(`${base}/biometrics`, newMobile)).data.profile.status, "expired");
+    assert.equal((await request(base, newMobile)).data.identityStatus, "APPROVED");
   });
 });

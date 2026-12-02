@@ -4,6 +4,7 @@ import { AppError } from "../../utils/AppError.js";
 import { compareIdentityPortrait } from "../biometrics/biometric.service.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { lockMobileSession } from "./mobile.service.js";
+import { publishBeneficiaryEvent } from "../../realtime/socket.js";
 
 // The beneficiary's active biometric consent, whether they agreed in the app or a facilitator recorded it in person.
 // Without a consentId: any active consent, so a consent renewed after the selfie still lets the Admin decide.
@@ -80,7 +81,7 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
 }
 
 export async function decideIdentity(accountId, userId, { decision, revision, note }) {
-  return prisma.$transaction(async tx => {
+  const result = await prisma.$transaction(async tx => {
     const link = await tx.mobileBeneficiaryAccount.findUnique({ where: { accountId } });
     if (!link || link.status !== "LINKED" || link.revision !== revision || link.identityStatus !== "MATCHED") throw conflict();
     const { beneficiaryId, identityDocumentId, identityConsentId } = link;
@@ -96,6 +97,8 @@ export async function decideIdentity(accountId, userId, { decision, revision, no
     if (changed.count !== 1) throw conflict();
     await tx.auditLog.create({ data: { userId, action: "MOBILE_IDENTITY_REVIEWED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
       details: { beneficiaryId, decision, note, documentId: identityDocumentId, consentId: identityConsentId, revision } } });
-    return { identityStatus };
+    return { beneficiaryId, identityStatus };
   }, { isolationLevel: "Serializable" });
+  publishBeneficiaryEvent(result.beneficiaryId, { type: "MOBILE_ACCOUNT_UPDATED" });
+  return { identityStatus: result.identityStatus };
 }

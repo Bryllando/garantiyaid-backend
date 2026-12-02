@@ -16,6 +16,7 @@ const MOBILE_UPDATE_TYPES = new Set([
   "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
   "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
   "BENEFICIARY_ACCESS_REMOVED",
+  "MOBILE_ACCOUNT_UPDATED",
   "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED",
 ]);
 
@@ -174,7 +175,7 @@ export async function authenticateMobileSocket(socket, authenticate = authentica
   const token = socket.handshake.auth?.token;
   try {
     const session = await authenticate(typeof token === "string" ? `Bearer ${token.trim()}` : "");
-    return { sessionId: session.sessionId, beneficiaryId: session.account.beneficiaryId, expiresAt: session.expiresAt.getTime() };
+    return { sessionId: session.sessionId, accountId: session.account.accountId, beneficiaryId: session.account.beneficiaryId, expiresAt: session.expiresAt.getTime() };
   } catch {
     const error = new Error("The beneficiary session is invalid or expired.");
     error.data = { code: "SESSION_EXPIRED" };
@@ -184,10 +185,22 @@ export async function authenticateMobileSocket(socket, authenticate = authentica
 
 /** Tells the beneficiary's open app that one of their records changed, so it reads it again. */
 export function publishBeneficiaryEvent(beneficiaryId, { type, notificationId = null, claimId = null, distributionId = null, scheduleId = null }) {
-  if (!activeIo || !beneficiaryId || !MOBILE_UPDATE_TYPES.has(type)) return false;
-  activeIo.of(MOBILE_REALTIME_NAMESPACE).to(`beneficiary:${beneficiaryId}`).emit(MOBILE_REALTIME_EVENT, {
+  if (!beneficiaryId) return false;
+  return publishMobileEvent(`beneficiary:${beneficiaryId}`, { type, notificationId, claimId, distributionId, scheduleId });
+}
+
+export function publishMobileAccountUpdated(accountId) {
+  if (!accountId) return false;
+  return publishMobileEvent(`mobile-account:${accountId}`, {
+    type: "MOBILE_ACCOUNT_UPDATED", notificationId: null, claimId: null, distributionId: null, scheduleId: null,
+  });
+}
+
+function publishMobileEvent(room, data) {
+  if (!activeIo || !MOBILE_UPDATE_TYPES.has(data.type)) return false;
+  activeIo.of(MOBILE_REALTIME_NAMESPACE).to(room).emit(MOBILE_REALTIME_EVENT, {
     eventId: randomUUID(), event: MOBILE_REALTIME_EVENT, occurredAt: new Date().toISOString(),
-    data: { type, notificationId, claimId, distributionId, scheduleId },
+    data,
   });
   return true;
 }
@@ -213,10 +226,11 @@ function attachMobileNamespace(io, authenticate) {
     }
   });
   mobile.on("connection", (socket) => {
-    const { sessionId, beneficiaryId, expiresAt } = socket.data.mobile;
+    const { sessionId, accountId, beneficiaryId, expiresAt } = socket.data.mobile;
     const expiry = setTimeout(() => socket.disconnect(true), Math.max(0, Math.min(expiresAt - Date.now(), 2_147_000_000)));
     socket.once("disconnect", () => clearTimeout(expiry));
     socket.join(`mobile-session:${sessionId}`);
+    if (accountId) socket.join(`mobile-account:${accountId}`);
     // Before the office links the account there are no records to follow; the app reconnects after the link.
     if (beneficiaryId) socket.join(`beneficiary:${beneficiaryId}`);
     socket.emit("realtime.ready", { connected: true, linked: Boolean(beneficiaryId), serverEventsOnly: true });

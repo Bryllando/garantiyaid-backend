@@ -9,6 +9,7 @@ import {
   clearRealtimePublisher,
   closeMobileSessionSockets,
   publishBeneficiaryEvent,
+  publishMobileAccountUpdated,
   publishRealtimeEvent,
 } from "../src/realtime/socket.js";
 import { mobileNotificationMessage } from "../src/modules/mobile/mobileNotifications.service.js";
@@ -20,9 +21,9 @@ const beneficiaryB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 test("beneficiaries get only their own updates on the mobile namespace, never staff events, and logout closes them", async () => {
   const httpServer = createServer();
   const sessions = {
-    a: { sessionId: "session-a", beneficiaryId: beneficiaryA, expiresAt: Date.now() + 60_000 },
-    b: { sessionId: "session-b", beneficiaryId: beneficiaryB, expiresAt: Date.now() + 60_000 },
-    pending: { sessionId: "session-p", beneficiaryId: null, expiresAt: Date.now() + 60_000 },
+    a: { sessionId: "session-a", accountId: "login-a", beneficiaryId: beneficiaryA, expiresAt: Date.now() + 60_000 },
+    b: { sessionId: "session-b", accountId: "login-b", beneficiaryId: beneficiaryB, expiresAt: Date.now() + 60_000 },
+    pending: { sessionId: "session-p", accountId: "login-p", beneficiaryId: null, expiresAt: Date.now() + 60_000 },
   };
   const io = attachRealtimeServer(httpServer, {
     authenticate: async () => { throw Object.assign(new Error("staff only"), { data: { code: "INVALID_TOKEN" } }); },
@@ -58,11 +59,15 @@ test("beneficiaries get only their own updates on the mobile namespace, never st
     for (const type of pickupTypes) {
       assert.equal(publishBeneficiaryEvent(beneficiaryA, { type, distributionId: "d1" }), true, type);
     }
+    assert.equal(publishMobileAccountUpdated("login-p"), true);
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual(received.a.map(({ payload }) => payload.data.type), ["CLAIM_VERIFIED", ...pickupTypes]);
     assert.deepEqual(received.a[0].event, "beneficiary.updated");
     assert.deepEqual(received.a[0].payload.data, { type: "CLAIM_VERIFIED", notificationId: null, claimId: "c1", distributionId: "d1", scheduleId: null });
-    assert.deepEqual([received.b.length, received.pending.length], [0, 0]);
+    assert.equal(received.b.length, 0);
+    assert.deepEqual(received.pending.map(({ payload }) => payload.data), [
+      { type: "MOBILE_ACCOUNT_UPDATED", notificationId: null, claimId: null, distributionId: null, scheduleId: null },
+    ]);
 
     // A client cannot publish.
     clients.b.emit("beneficiary.updated", { data: { type: "CLAIM_VERIFIED" } });
@@ -83,9 +88,9 @@ test("beneficiaries get only their own updates on the mobile namespace, never st
 test("the mobile socket accepts only a valid beneficiary session", async () => {
   const valid = await authenticateMobileSocket({ handshake: { auth: { token: " gya_mobile_x " } } }, async (authorization) => {
     assert.equal(authorization, "Bearer gya_mobile_x");
-    return { sessionId: "s", expiresAt: new Date(1_000), account: { beneficiaryId: beneficiaryA } };
+    return { sessionId: "s", expiresAt: new Date(1_000), account: { accountId: "login-a", beneficiaryId: beneficiaryA } };
   });
-  assert.deepEqual(valid, { sessionId: "s", beneficiaryId: beneficiaryA, expiresAt: 1_000 });
+  assert.deepEqual(valid, { sessionId: "s", accountId: "login-a", beneficiaryId: beneficiaryA, expiresAt: 1_000 });
   await assert.rejects(authenticateMobileSocket({ handshake: { auth: {} } }, async () => { throw new Error("401"); }),
     (error) => error.data.code === "SESSION_EXPIRED" && !String(error.message).includes("401"));
 });
