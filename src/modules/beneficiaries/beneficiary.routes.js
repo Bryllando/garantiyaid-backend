@@ -5,6 +5,7 @@ import { authorizeRoles } from "../../middleware/authorize.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import {
+  archiveBeneficiary,
   createBeneficiary,
   getBeneficiary,
   listBeneficiaries,
@@ -12,6 +13,7 @@ import {
   updateBeneficiary,
 } from "./beneficiary.controller.js";
 import {
+  archiveBeneficiarySchema,
   beneficiaryIdSchema,
   beneficiaryListQuerySchema,
   createBeneficiarySchema,
@@ -74,6 +76,13 @@ beneficiaryRoutes.patch(
   validateParams(beneficiaryIdSchema),
   validateBody(updateBeneficiarySchema),
   updateBeneficiary,
+);
+beneficiaryRoutes.post(
+  "/:beneficiaryId/archive",
+  authorizeRoles("SYSTEM_ADMIN"),
+  validateParams(beneficiaryIdSchema),
+  validateBody(archiveBeneficiarySchema),
+  archiveBeneficiary,
 );
 beneficiaryRoutes.post(
   "/:beneficiaryId/biometric-consents",

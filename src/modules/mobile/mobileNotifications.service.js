@@ -1,6 +1,8 @@
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
+export const BENEFICIARY_REMOVED_NOTICE = "BENEFICIARY_ACCESS_REMOVED";
 const events = {
+  [BENEFICIARY_REMOVED_NOTICE]: ["account", "Beneficiary access removed", "Gitangtang ang access sa benepisyaryo"],
   ENROLLMENT_FOR_VALIDATION: ["account", "Enrollment under review", "Gisusi ang enrollment", "Staff are reviewing your enrollment. Open Enrollment status for details.", "Gisusi sa staff ang imong enrollment. Ablihi ang Kahimtang sa enrollment alang sa detalye."],
   ENROLLMENT_NEEDS_CORRECTION: ["account", "Enrollment needs correction", "Kinahanglang tul-iron ang enrollment", "Staff requested a correction. Open Enrollment status and Enrollment documents for details.", "Naghangyo ang staff og pagtul-id. Ablihi ang Kahimtang sa enrollment ug Mga dokumento sa enrollment."],
   ENROLLMENT_APPROVED: ["account", "Enrollment approved", "Naaprubahan ang enrollment", "Your enrollment was approved. Staff will assign a claiming schedule separately.", "Naaprubahan ang imong enrollment. Ang staff maoy mo-assign sa iskedyul sa pag-claim."],
@@ -30,8 +32,12 @@ export function mobileNotificationMessage(notificationType) {
 }
 
 function visibleWhere(session, now = new Date()) {
-  const beneficiaryId = session.account.beneficiaryId;
+  const archived = session.account.link?.beneficiary;
+  const removed = archived?.status === "ARCHIVED";
+  const beneficiaryId = removed ? archived.beneficiaryId : session.account.beneficiaryId;
+  if (!beneficiaryId) throw new AppError(409, "LINK_REQUIRED", "Your barangay must link your account to its beneficiary record first.");
   return { beneficiaryId, channel: "IN_APP", status: { in: ["SENT", "READ"] }, sentAt: { lte: now },
+    ...(removed && { notificationType: BENEFICIARY_REMOVED_NOTICE }),
     OR: [{ scheduleId: null }, { schedule: { beneficiaryId } }] };
 }
 

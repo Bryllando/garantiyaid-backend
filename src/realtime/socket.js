@@ -15,6 +15,7 @@ const MOBILE_UPDATE_TYPES = new Set([
   "SCHEDULE_PUBLISHED", "SCHEDULE_CHANGED", "SCHEDULE_CANCELLED",
   "CLAIM_VERIFIED", "ASSISTANCE_RELEASED", "BENEFIT_CREDITED_SIMULATED", "BENEFIT_REVERSED_SIMULATED",
   "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
+  "BENEFICIARY_ACCESS_REMOVED",
 ]);
 
 export const REALTIME_EVENT_NAMES = Object.freeze([
@@ -193,6 +194,11 @@ export function publishBeneficiaryEvent(beneficiaryId, { type, notificationId = 
 /** Closes the live connections of a session that signed out. */
 export function closeMobileSessionSockets(sessionId) {
   if (activeIo && sessionId) activeIo.of(MOBILE_REALTIME_NAMESPACE).in(`mobile-session:${sessionId}`).disconnectSockets(true);
+}
+
+export function leaveBeneficiaryRoom(beneficiaryId) {
+  const room = `beneficiary:${beneficiaryId}`;
+  activeIo?.of(MOBILE_REALTIME_NAMESPACE).in(room).socketsLeave(room);
 }
 
 function attachMobileNamespace(io, authenticate) {

@@ -89,7 +89,7 @@ test("mobile self lookup returns only its linked active person and no staff matc
     return { ...pending(), status: "LINKED", beneficiaryId };
   });
   replace(t, prisma.beneficiary, "findFirst", async query => {
-    assert.deepEqual(query.where, { beneficiaryId, status: "ACTIVE" });
+    assert.deepEqual(query.where, { beneficiaryId, status: { in: ["ACTIVE", "ARCHIVED"] } });
     assert.equal(query.select.passwordHash, undefined); assert.equal(query.select.philsysNumber, undefined);
     return { beneficiaryId };
   });

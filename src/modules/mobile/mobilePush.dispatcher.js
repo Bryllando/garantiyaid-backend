@@ -3,6 +3,7 @@ import prisma from "../../lib/prisma.js";
 import { env } from "../../config/env.js";
 import { MOBILE_PUSH_CHANNEL_ID, decryptPushToken, mobilePushConfigured } from "./mobilePush.service.js";
 import { EXPO_MAX_MESSAGES, EXPO_MAX_RECEIPTS, PushProviderError, getExpoPushReceipts, sendExpoPushMessages } from "./mobilePush.expo.js";
+import { BENEFICIARY_REMOVED_NOTICE } from "./mobileNotifications.service.js";
 
 export const MOBILE_PUSH_MAX_ATTEMPTS = 3;
 const LEASE_MS = 2 * 60_000;
@@ -34,7 +35,8 @@ function blockReason(row, now) {
   const session = device.session;
   if (session.revokedAt || session.expiresAt <= now || session.authMode !== env.mobileAuthMode) return "SESSION_INACTIVE";
   const link = device.account.link;
-  if (!device.account.verifiedAt || link?.status !== "LINKED" || link.beneficiary?.status !== "ACTIVE") return "ACCOUNT_INACTIVE";
+  const archiveNotice = link?.beneficiary?.status === "ARCHIVED" && notification.notificationType === BENEFICIARY_REMOVED_NOTICE;
+  if (!device.account.verifiedAt || link?.status !== "LINKED" || (link.beneficiary?.status !== "ACTIVE" && !archiveNotice)) return "ACCOUNT_INACTIVE";
   if (notification.beneficiaryId !== link.beneficiaryId) return "OWNER_CHANGED";
   if (notification.channel !== "IN_APP" || !["SENT", "READ"].includes(notification.status)) return "NOTIFICATION_UNAVAILABLE";
   if (notification.readAt) return "ALREADY_READ";

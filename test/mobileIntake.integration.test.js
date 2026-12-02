@@ -226,4 +226,41 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(linkAudit.userId, admin.user.userId);
   assert.equal(linkAudit.details.verificationMethod, "IN_PERSON");
   assert.equal((await request("/mobile/beneficiaries/me/claim-pass", accessToken, {})).error.code, "IDENTITY_APPROVAL_REQUIRED");
+
+  const newBeneficiaryId = created.beneficiaryId;
+  const beneficiaryPath = `/beneficiaries/${newBeneficiaryId}`;
+  await prisma.mobileBeneficiaryAccount.update({ where: { accountId: created.accountId }, data: { identityStatus: "APPROVED" } });
+  await prisma.enrollment.update({ where: { beneficiaryId_programId: { beneficiaryId: newBeneficiaryId, programId } },
+    data: { status: "APPROVED", reviewedAt: new Date(), reviewedById: admin.user.userId } });
+  const { distributionId } = await prisma.distribution.create({ data: { programId, barangayId, createdById: admin.user.userId,
+    title: "Fixture pickup", distributionDate: new Date(), startTime: new Date("1970-01-01T08:00Z"), endTime: new Date("1970-01-01T09:00Z"),
+    location: "Fixture hall", slotDurationMinutes: 60, status: "OPEN" } });
+  const { qrTokenId } = await prisma.qrToken.create({ data: { beneficiaryId: newBeneficiaryId, distributionId,
+    tokenHash: "fixture-archive-pass", expiresAt: new Date(Date.now() + 60_000) } });
+  const base = "/mobile/beneficiaries/me";
+  assert.equal((await request(base, accessToken)).data.linkStatus, "LINKED");
+  const reason = "Moved outside the service area. Contact the office about your pending pickup.";
+  assert.equal((await request(`${beneficiaryPath}/archive`, facilitator.token, { reason })).status, 403);
+  assert.equal((await request(`${beneficiaryPath}/archive`, admin.token, { reason: "  " })).status, 400);
+  assert.equal((await request(`${beneficiaryPath}/archive`, admin.token, { reason })).data.beneficiary.status, "ARCHIVED");
+  assert.equal((await request(`${beneficiaryPath}/archive`, admin.token, { reason })).status, 200);
+  assert.equal(await prisma.auditLog.count({ where: { recordId: newBeneficiaryId, action: "BENEFICIARY_ARCHIVED", userId: admin.user.userId } }), 1);
+  assert.equal((await prisma.qrToken.findUniqueOrThrow({ where: { qrTokenId } })).qrStatus, "REVOKED");
+  assert.equal((await prisma.enrollment.findUniqueOrThrow({ where: { beneficiaryId_programId: { beneficiaryId: newBeneficiaryId, programId } } })).status, "APPROVED");
+  assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId: newBeneficiaryId } }), 2);
+  const ordinary = await request("/beneficiaries", admin.token);
+  assert.ok(!ordinary.data.beneficiaries.some(item => item.beneficiaryId === newBeneficiaryId));
+  const archived = await request("/beneficiaries?status=ARCHIVED", admin.token);
+  assert.equal(archived.data.beneficiaries[0].archiveReason, reason);
+  assert.equal((await request(newAccountPath, admin.token)).status, 404);
+  const mobileProfile = (await request(base, accessToken)).data;
+  assert.equal(mobileProfile.linkStatus, "REJECTED");
+  assert.equal(mobileProfile.status, "archived");
+  assert.equal(mobileProfile.archiveReason, reason);
+  assert.equal(mobileProfile.isVerified, false);
+  assert.equal((await request(`${base}/claim-pass`, accessToken, {})).error.code, "BENEFICIARY_ACCESS_REMOVED");
+  const removalNotices = (await request(`${base}/notifications`, accessToken)).data;
+  assert.equal(removalNotices.length, 1);
+  assert.ok(removalNotices[0].message.includes(reason));
+  assert.ok(!(await request(`${base}/notifications`, mobile)).data.some(notice => notice.id === removalNotices[0].id));
 });

@@ -493,6 +493,7 @@ model Beneficiary {
   isVerified    Boolean  @default(false) @map("is_verified")
   philsysNumber String?  @unique @map("philsys_number") @db.VarChar(50)
   status        String   @default("ACTIVE") @db.VarChar(20)
+  archiveReason String?  @map("archive_reason") @db.VarChar(500)
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 

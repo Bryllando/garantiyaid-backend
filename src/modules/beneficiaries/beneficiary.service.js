@@ -16,6 +16,7 @@ export const beneficiarySelect = {
   email: true,
   philsysNumber: true,
   status: true,
+  archiveReason: true,
   createdAt: true,
   updatedAt: true,
   mobileAccount: { select: { status: true, reviewedAt: true } },

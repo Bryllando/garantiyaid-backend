@@ -14,6 +14,9 @@ import {
   resolveBeneficiaryListBarangay,
 } from "./beneficiary.policy.js";
 import { assertBiometricConsentManageAllowed } from "../biometrics/biometric.policy.js";
+import { publishBeneficiaryEvent, leaveBeneficiaryRoom } from "../../realtime/socket.js";
+import { BENEFICIARY_REMOVED_NOTICE } from "../mobile/mobileNotifications.service.js";
+import { queueMobilePushDeliveries } from "../mobile/mobilePush.service.js";
 
 async function writeBeneficiary(operation) {
   try {
@@ -43,7 +46,7 @@ export const listBeneficiaries = asyncHandler(async (req, res) => {
   const scopedBarangayId = resolveBeneficiaryListBarangay(req.staffUser, barangayId);
   const where = {
     ...(scopedBarangayId ? { barangayId: scopedBarangayId } : {}),
-    ...(status ? { status } : {}),
+    status: status ?? { not: "ARCHIVED" },
     ...(city ? { barangay: { city: { equals: city, mode: "insensitive" } } } : {}),
     ...(sitioPurok ? { sitioPurok: { equals: sitioPurok, mode: "insensitive" } } : {}),
     ...(search ? {
@@ -89,6 +92,9 @@ export const updateBeneficiary = asyncHandler(async (req, res) => {
   assertBeneficiaryUpdateAllowed(req.staffUser, req.validatedBody);
   const beneficiary = await writeBeneficiary(async (tx) => {
     const existingBeneficiary = await getBeneficiaryOrThrow(req.validatedParams.beneficiaryId, req.staffUser, tx);
+    if (existingBeneficiary.status === "ARCHIVED") {
+      throw new AppError(409, "BENEFICIARY_ARCHIVED", "This beneficiary record has been removed from active use.");
+    }
     if (req.validatedBody.barangayId) await ensureActiveBarangay(req.validatedBody.barangayId, tx);
     await assertNoPotentialDuplicateBeneficiary({ ...existingBeneficiary, ...req.validatedBody, beneficiaryId: existingBeneficiary.beneficiaryId }, tx);
     const updatedBeneficiary = await tx.beneficiary.update({
@@ -112,6 +118,36 @@ export const updateBeneficiary = asyncHandler(async (req, res) => {
   });
 
   res.status(200).json({ success: true, data: { beneficiary } });
+});
+
+export const archiveBeneficiary = asyncHandler(async (req, res) => {
+  const { beneficiaryId } = req.validatedParams;
+  const { reason } = req.validatedBody;
+  const { beneficiary, notification } = await writeBeneficiary(async (tx) => {
+    const existing = await getBeneficiaryOrThrow(beneficiaryId, req.staffUser, tx);
+    if (existing.status === "ARCHIVED") return { beneficiary: existing };
+
+    const beneficiary = await tx.beneficiary.update({ where: { beneficiaryId },
+      data: { status: "ARCHIVED", archiveReason: reason }, select: beneficiarySelect });
+    await tx.qrToken.updateMany({ where: { beneficiaryId, qrStatus: "ACTIVE" }, data: { qrStatus: "REVOKED" } });
+    await tx.auditLog.create({ data: { userId: req.auth.userId, action: "BENEFICIARY_ARCHIVED", entityAffected: "BENEFICIARY",
+      recordId: beneficiaryId, ipAddress: clientIpAddress(req), details: { reason, previousStatus: existing.status } } });
+    if (beneficiary.mobileAccount?.status !== "LINKED") return { beneficiary };
+
+    const notification = await tx.notification.create({ data: {
+      beneficiaryId, initiatedById: req.auth.userId, channel: "IN_APP", notificationType: BENEFICIARY_REMOVED_NOTICE,
+      status: "SENT", providerMode: "IN_APP", simulated: false, sentAt: new Date(),
+      message: `Staff removed your mobile access to this beneficiary record. Reason: ${reason} Contact your barangay office about your program or pickup.`,
+      messageBs: `Gitangtang sa staff ang mobile access sa imong rekord. Rason: ${reason} Kontaka ang opisina sa barangay bahin sa imong programa o pickup.`,
+    }, select: { notificationId: true, beneficiaryId: true } });
+    await queueMobilePushDeliveries(tx, [notification]);
+    return { beneficiary, notification };
+  });
+  if (notification) {
+    publishBeneficiaryEvent(beneficiaryId, { type: BENEFICIARY_REMOVED_NOTICE, notificationId: notification.notificationId });
+    leaveBeneficiaryRoom(beneficiaryId);
+  }
+  res.json({ success: true, data: { beneficiary } });
 });
 
 export const recordBiometricConsent = asyncHandler(async (req, res) => {

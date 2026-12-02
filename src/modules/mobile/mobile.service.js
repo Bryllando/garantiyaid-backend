@@ -26,6 +26,7 @@ export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_devi
 
 export function mobileProfile(account) {
   const person = account.link?.beneficiary ?? account.registration;
+  const archived = person.status === "ARCHIVED";
   return {
     serverFeatures: MOBILE_SERVER_FEATURES,
     id: person.beneficiaryId ?? account.accountId,
@@ -34,16 +35,25 @@ export function mobileProfile(account) {
     sex: ({ FEMALE: "female", MALE: "male", UNKNOWN: "prefer_not_to_say", OTHER: "prefer_not_to_say" })[person.sex] ?? "prefer_not_to_say",
     address: person.address, barangayId: person.barangayId,
     contactNumber: account.contactNumber,
-    linkStatus: account.link?.status ?? "PENDING", linkNote: account.link?.reviewNote ?? null,
-    identityStatus: account.link?.identityStatus ?? "REQUIRED", identityNote: account.link?.identityNote ?? null,
-    isVerified: account.link?.identityStatus === "APPROVED", phoneVerified: Boolean(account.verifiedAt),
+    linkStatus: archived ? "REJECTED" : account.link?.status ?? "PENDING",
+    linkNote: archived ? `Staff removed your beneficiary access. Reason: ${person.archiveReason} Contact your barangay office.` : account.link?.reviewNote ?? null,
+    ...(archived && { archiveReason: person.archiveReason }),
+    identityStatus: archived ? "REQUIRED" : account.link?.identityStatus ?? "REQUIRED", identityNote: archived ? null : account.link?.identityNote ?? null,
+    isVerified: !archived && account.link?.identityStatus === "APPROVED", phoneVerified: Boolean(account.verifiedAt),
     hasPassword: Boolean(account.passwordHash),
     status: (person.status ?? "PENDING").toLowerCase(),
   };
 }
 
 function assertActive(account) {
-  if (account.link?.beneficiary && account.link.beneficiary.status !== "ACTIVE") throw new AppError(403, "ACCOUNT_INACTIVE", "This beneficiary account is inactive. Contact your barangay facilitator.");
+  const status = account.link?.beneficiary?.status;
+  if (status && !["ACTIVE", "ARCHIVED"].includes(status)) throw new AppError(403, "ACCOUNT_INACTIVE", "This beneficiary account is inactive. Contact your barangay facilitator.");
+}
+
+export function assertMobileBeneficiaryAccess(account) {
+  if (account.link?.beneficiary?.status === "ARCHIVED") {
+    throw new AppError(403, "BENEFICIARY_ACCESS_REMOVED", "Staff removed your beneficiary access. Open your account status and contact your barangay office.");
+  }
 }
 
 async function activeBarangay(database, barangayId) {
@@ -67,7 +77,8 @@ async function lockedAccount(database, accountId) {
 }
 
 function withBeneficiary(account) {
-  return { ...account, beneficiaryId: account.link?.beneficiary?.beneficiaryId ?? null };
+  const person = account.link?.beneficiary;
+  return { ...account, beneficiaryId: person?.status === "ARCHIVED" ? null : person?.beneficiaryId ?? null };
 }
 
 async function createChallenge(database, accountId, purpose) {
@@ -220,6 +231,7 @@ export async function authenticateMobile(authorization) {
 export async function updateMobileProfile(session, input) {
   return prisma.$transaction(async (tx) => {
     const account = await lockMobileSession(tx, session);
+    assertMobileBeneficiaryAccess(account);
     if (account.link.status === "LINKED") {
       throw new AppError(409, "STAFF_CORRECTION_REQUIRED", "Contact staff to correct your linked official record.");
     }

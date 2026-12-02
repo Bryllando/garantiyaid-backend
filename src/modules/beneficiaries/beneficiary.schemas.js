@@ -57,6 +57,8 @@ export const beneficiaryIdSchema = z.object({
   beneficiaryId: z.uuid(),
 });
 
+export const archiveBeneficiarySchema = z.object({ reason: z.string().trim().min(5).max(500) }).strict();
+
 export const createBeneficiarySchema = z.object(beneficiaryFields).strict();
 
 export const updateBeneficiarySchema = z.object({
@@ -75,7 +77,10 @@ export const beneficiaryListQuerySchema = z.object({
     z.string().trim().max(100).optional(),
   ),
   barangayId: z.uuid().optional(),
-  status: beneficiaryStatus.optional(),
+  status: z.preprocess(
+    (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
+    z.enum(["ACTIVE", "INACTIVE", "SUSPENDED", "ARCHIVED"]),
+  ).optional(),
   city: z.string().trim().min(1).max(100).optional(),
   sitioPurok: z.string().trim().min(1).max(120).optional(),
 }).strict();

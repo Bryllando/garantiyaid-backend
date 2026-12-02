@@ -24,7 +24,7 @@ import { notifyBeneficiaries } from "./mobileUpdates.service.js";
 import { closeMobileSessionSockets } from "../../realtime/socket.js";
 import { mobileAuthenticationRateLimiter } from "../../middleware/rateLimit.js";
 import { mobileOtpRequestSchema, mobileOtpVerificationSchema, mobileProfileSchema, mobileRegistrationSchema } from "./mobile.schemas.js";
-import { authenticateMobile, logoutMobile, mobileProfile, registerMobile, requestMobileOtp, updateMobileProfile, verifyMobileOtp } from "./mobile.service.js";
+import { assertMobileBeneficiaryAccess, authenticateMobile, logoutMobile, mobileProfile, registerMobile, requestMobileOtp, updateMobileProfile, verifyMobileOtp } from "./mobile.service.js";
 
 import { z } from "zod";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
@@ -73,7 +73,7 @@ mobileRoutes.use(["/beneficiaries/me", "/auth/logout", "/intakes"], asyncHandler
 mobileRoutes.get("/intakes", asyncHandler(async (req, res) => {
   res.json({ success: true, data: { intakes: await listOwnedIntakes(req.mobileSession) } });
 }));
-mobileRoutes.post("/intakes", biometricRateLimiter, uploadMobileIntakeFiles, asyncHandler(async (req, res) => {
+mobileRoutes.post("/intakes", (req, _res, next) => { assertMobileBeneficiaryAccess(req.mobileSession.account); next(); }, biometricRateLimiter, uploadMobileIntakeFiles, asyncHandler(async (req, res) => {
   res.json({ success: true, data: { intake: await submitMobileIntake(req.mobileSession, req.body?.submission, req.files) } });
 }));
 mobileRoutes.get("/beneficiaries/me", (req, res) => {
@@ -94,7 +94,14 @@ mobileRoutes.put("/beneficiaries/me/push-device", mobileAuthenticationRateLimite
 mobileRoutes.delete("/beneficiaries/me/push-device", asyncHandler(async (req, res) => {
   res.json({ success: true, data: await removeMobilePushDevice(req.mobileSession) });
 }));
+mobileRoutes.get("/beneficiaries/me/notifications", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileNotifications(req.mobileSession) });
+}));
+mobileRoutes.patch("/beneficiaries/me/notifications/:notificationId/read", validateParams(mobileNotificationParamsSchema), asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json({ success: true, data: await readMobileNotification(req.mobileSession, req.validatedParams.notificationId) });
+}));
 mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
+  assertMobileBeneficiaryAccess(req.mobileSession.account);
   if (req.method === "PATCH" && req.path === "/") return next();
   if (!req.mobileSession.account.beneficiaryId) return res.status(409).json({ success: false, error: { code: "LINK_REQUIRED", message: "Your barangay must link your account to its beneficiary record first." } });
   next();
@@ -152,12 +159,6 @@ mobileRoutes.post("/beneficiaries/me/biometric-consents", validateBody(mobileBio
 }));
 mobileRoutes.post("/beneficiaries/me/biometric-consents/:consentId/revoke", validateParams(mobileBiometricConsentParamsSchema), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await revokeMobileBiometricConsent(req.mobileSession, req.validatedParams.consentId) });
-}));
-mobileRoutes.get("/beneficiaries/me/notifications", asyncHandler(async (req, res) => {
-  res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileNotifications(req.mobileSession) });
-}));
-mobileRoutes.patch("/beneficiaries/me/notifications/:notificationId/read", validateParams(mobileNotificationParamsSchema), asyncHandler(async (req, res) => {
-  res.set("Cache-Control", "private, no-store").json({ success: true, data: await readMobileNotification(req.mobileSession, req.validatedParams.notificationId) });
 }));
 mobileRoutes.post("/beneficiaries/me/claim-pass", mobileAuthenticationRateLimiter,
   validateQuery(z.object({ distributionId: z.uuid().optional() }).passthrough()), asyncHandler(async (req, res) => {

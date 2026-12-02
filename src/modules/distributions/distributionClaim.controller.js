@@ -191,6 +191,7 @@ function qrCandidateWhere(distributionId, now = new Date()) {
     slot: { slotEnd: { gt: now } },
     claim: { is: null },
     beneficiary: {
+      status: "ACTIVE",
       allocations: {
         some: { distributionId, allocationStatus: "ALLOCATED" },
       },
@@ -455,6 +456,7 @@ export const reissueQrToken = asyncHandler(async (req, res) => {
       select: {
         scheduleId: true,
         status: true,
+        beneficiary: { select: { status: true } },
         slot: { select: { slotEnd: true } },
       },
     });
@@ -478,6 +480,7 @@ export const reissueQrToken = asyncHandler(async (req, res) => {
     });
     if (
       schedule?.status !== "SCHEDULED"
+      || schedule.beneficiary?.status === "ARCHIVED"
       || allocation?.allocationStatus !== "ALLOCATED"
       || claim
     ) {

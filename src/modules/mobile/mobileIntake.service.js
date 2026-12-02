@@ -15,7 +15,7 @@ import { detectAllowedDocumentMimeType } from "../documents/beneficiaryDocument.
 import { beneficiaryDocumentMetadataSchema } from "../documents/beneficiaryDocument.schemas.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
-import { lockMobileSession } from "./mobile.service.js";
+import { assertMobileBeneficiaryAccess, lockMobileSession } from "./mobile.service.js";
 import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
 
 const day = 24 * 60 * 60 * 1000;
@@ -100,6 +100,7 @@ export async function submitMobileIntake(session, raw, uploads) {
       documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
     const outcome = await prisma.$transaction(async tx => {
       const account = await lockMobileSession(tx, session);
+      assertMobileBeneficiaryAccess(account);
       if (account.link.accountId !== accountId || (!registration && intakeId === accountId)) throw conflict();
       const existing = await tx.mobileIntake.findUnique({ where: { intakeId }, select: { ...intakeDetailsSelect, accountId: true, fingerprint: true } });
       if (existing && (existing.accountId !== accountId || existing.kind !== input.kind)) throw conflict();
