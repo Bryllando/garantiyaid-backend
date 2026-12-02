@@ -30,3 +30,19 @@ test('event search retains authorized scope, filters and pagination in both list
   assert.equal(result.data.pagination.totalPages, 14);
   await assert.rejects(invoke({ role: 'BARANGAY_FACILITATOR', barangayId }, { barangayId: '22222222-2222-4222-8222-222222222222' }), (error) => error.statusCode === 403);
 });
+
+test('event register can skip cancelled records before pagination and still request the cancellation history', async (t) => {
+  const list = t.mock.method(database.distribution, 'findMany', async () => []);
+  const count = t.mock.method(database.distribution, 'count', async () => 0);
+  const admin = { role: 'SYSTEM_ADMIN' };
+  for (const [query, status] of [
+    [{ excludeCancelled: 'true' }, { not: 'CANCELLED' }],
+    [{ status: 'CANCELLED', excludeCancelled: 'true' }, 'CANCELLED'],
+    [{ excludeCancelled: 'false' }, undefined],
+    [{}, undefined],
+  ]) {
+    await invoke(admin, query);
+    assert.deepEqual(list.mock.calls.at(-1).arguments[0].where.status, status);
+    assert.deepEqual(list.mock.calls.at(-1).arguments[0].where, count.mock.calls.at(-1).arguments[0].where);
+  }
+});

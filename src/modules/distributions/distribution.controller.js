@@ -146,6 +146,7 @@ export const listDistributions = asyncHandler(async (req, res) => {
     programId,
     barangayId,
     status,
+    excludeCancelled,
     dateFrom,
     dateTo,
   } = req.validatedQuery;
@@ -157,7 +158,7 @@ export const listDistributions = asyncHandler(async (req, res) => {
     ] } : {}),
     ...(programId ? { programId } : {}),
     ...(scopedBarangayId ? { barangayId: scopedBarangayId } : {}),
-    ...(status ? { status } : {}),
+    ...(status ? { status } : excludeCancelled === "true" ? { status: { not: "CANCELLED" } } : {}),
     ...(dateFrom || dateTo ? {
       distributionDate: {
         ...(dateFrom ? { gte: dateFrom } : {}),

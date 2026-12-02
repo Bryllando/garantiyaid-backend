@@ -108,6 +108,7 @@ export const distributionListQuerySchema = z.object({
     (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
     z.enum(DISTRIBUTION_STATUSES).optional(),
   ),
+  excludeCancelled: z.enum(["true", "false"]).optional(),
   dateFrom: optionalDateOnly,
   dateTo: optionalDateOnly,
 }).strict().superRefine((value, context) => {
