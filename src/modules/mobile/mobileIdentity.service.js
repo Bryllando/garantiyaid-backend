@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
-import { matchIdentityPortrait } from "../biometrics/biometric.service.js";
+import { compareIdentityPortrait } from "../biometrics/biometric.service.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { lockMobileSession } from "./mobile.service.js";
 
@@ -32,7 +32,8 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
   try {
     if (!["image/jpeg","image/png"].includes(document.mimeType)) throw new AppError(422,"ID_IMAGE_REQUIRED","Upload the portrait side of your ID as a JPEG or PNG.");
     bytes = await readFile(resolveBeneficiaryDocumentPath(document.filePath));
-    matched = await matchIdentityPortrait({ buffer: bytes }, selfie);
+    const result = await compareIdentityPortrait({ buffer: bytes }, selfie);
+    matched = result.livenessPassed && result.matchPassed && !result.simulated;
   } catch (error) {
     if (error.code === "ENOENT") note = "The uploaded photo ID is unavailable. Contact staff.";
     else if (error instanceof AppError) note = error.statusCode >= 500

@@ -9,7 +9,7 @@ import { createBeneficiarySchema } from "../beneficiaries/beneficiary.schemas.js
 import { beneficiaryAccessScope } from "../beneficiaries/beneficiary.policy.js";
 import { createBurialSchema } from "../burial/burial.schemas.js";
 import { assertBurialActionRole, assertBurialTransition, getBurial } from "../burial/burial.service.js";
-import { biometricProfileInternalSelect, biometricProfileStatus, decryptBiometricTemplate, matchIdentityPortrait, processBiometricVerification } from "../biometrics/biometric.service.js";
+import { biometricProfileInternalSelect, biometricProfileStatus, compareIdentityPortrait, decryptBiometricTemplate, processBiometricVerification } from "../biometrics/biometric.service.js";
 import { prepareUploadedDocument, removeUploadedFile } from "../documents/beneficiaryDocument.controller.js";
 import { detectAllowedDocumentMimeType } from "../documents/beneficiaryDocument.file.js";
 import { beneficiaryDocumentMetadataSchema } from "../documents/beneficiaryDocument.schemas.js";
@@ -194,16 +194,20 @@ export async function compareIntakeFace(intakeId, staff, input) {
   const selfie = readIntakeSelfie(intake);
   let result, failureReason, portrait, embedding;
   try {
+    let comparison;
     if (profile) {
       embedding = decryptBiometricTemplate(profile.faceEmbedding, beneficiaryId, profile.consentId);
-      const comparison = await processBiometricVerification(selfie, embedding);
-      result = !comparison.simulated && comparison.livenessPassed && comparison.matchPassed ? "MATCHED" : "MISMATCH";
+      comparison = await processBiometricVerification(selfie, embedding);
     } else {
       const identity = intake.files.find(file => file.isPhotoId);
       if (!identity) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "A photo ID is required for the face check.");
       portrait = await readFile(resolveBeneficiaryDocumentPath(identity.filePath));
-      result = await matchIdentityPortrait({ buffer: portrait }, selfie) ? "MATCHED" : "MISMATCH";
+      comparison = await compareIdentityPortrait({ buffer: portrait }, selfie);
     }
+    if (comparison.simulated) throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable.");
+    result = comparison.livenessPassed && comparison.matchPassed ? "MATCHED" : "MISMATCH";
+    if (!comparison.livenessPassed) failureReason = "LIVENESS_NOT_CONFIRMED";
+    else if (!comparison.matchPassed) failureReason = "FACE_MISMATCH";
   } catch (error) {
     if (!(error instanceof AppError) && error.code !== "ENOENT") throw error;
     result = "UNAVAILABLE";

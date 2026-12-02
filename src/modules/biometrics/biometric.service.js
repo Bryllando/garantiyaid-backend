@@ -404,7 +404,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   }
 }
 
-export async function matchIdentityPortrait(document, selfie) {
+export async function compareIdentityPortrait(document, selfie) {
   if (env.biometricProcessorMode !== "REMOTE") {
     throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable. Contact staff or try again later.");
   }
@@ -417,8 +417,7 @@ export async function matchIdentityPortrait(document, selfie) {
   }
   if (!reference) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
   try {
-    const result = await processBiometricVerification(selfie, reference);
-    return result.livenessPassed && result.matchPassed && !result.simulated;
+    return await processBiometricVerification(selfie, reference);
   } finally { reference.fill(0); }
 }
 
