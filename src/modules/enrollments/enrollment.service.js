@@ -1,5 +1,6 @@
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
+import { philippineDate } from "../../lib/philippine-date.js";
 import { beneficiarySelect } from "../beneficiaries/beneficiary.service.js";
 import { beneficiaryDocumentSelect } from "../documents/beneficiaryDocument.service.js";
 import { programSelect } from "../programs/program.service.js";
@@ -107,31 +108,35 @@ export function assertRequiredDocuments(program, documents, { acceptedOnly = fal
   }
 }
 
-export function assertProgramAcceptsEnrollment(program, now = new Date()) {
-  if (program.status !== "ACTIVE") {
-    throw new AppError(
-      409,
-      "PROGRAM_NOT_ACCEPTING_ENROLLMENTS",
-      "Only active assistance programs accept beneficiary enrollments.",
-    );
-  }
+export function enrollmentApplicationDate(now = new Date()) {
+  return new Date(`${philippineDate(now)}T00:00:00.000Z`);
+}
 
-  const today = new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+export function openProgramEnrollmentWhere(today = enrollmentApplicationDate()) {
+  return { status: "ACTIVE", AND: [
+    { OR: [{ applicationStartDate: null }, { applicationStartDate: { lte: today } }] },
+    { OR: [{ applicationEndDate: null }, { applicationEndDate: { gte: today } }] },
+  ] };
+}
+
+function programApplicationIssue(program, today) {
+  if (program.status !== "ACTIVE") return ["PROGRAM_NOT_ACCEPTING_ENROLLMENTS", "Only active assistance programs accept beneficiary enrollments."];
   if (program.applicationStartDate && today < program.applicationStartDate) {
-    throw new AppError(
-      409,
-      "PROGRAM_APPLICATION_NOT_STARTED",
-      "The program application period has not started.",
-    );
+    return ["PROGRAM_APPLICATION_NOT_STARTED", "The program application period has not started."];
   }
-
   if (program.applicationEndDate && today > program.applicationEndDate) {
-    throw new AppError(
-      409,
-      "PROGRAM_APPLICATION_CLOSED",
-      "The program application period has ended.",
-    );
+    return ["PROGRAM_APPLICATION_CLOSED", "The program application period has ended."];
   }
+  return null;
+}
+
+export function programAcceptsEnrollment(program, today) {
+  return programApplicationIssue(program, today) === null;
+}
+
+export function assertProgramAcceptsEnrollment(program, now = new Date()) {
+  const issue = programApplicationIssue(program, enrollmentApplicationDate(now));
+  if (issue) throw new AppError(409, ...issue);
 }
 
 export function assertEnrollmentStatus(enrollment, allowedStatuses, action) {

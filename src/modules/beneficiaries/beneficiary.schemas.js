@@ -57,7 +57,7 @@ export const beneficiaryIdSchema = z.object({
   beneficiaryId: z.uuid(),
 });
 
-export const archiveBeneficiarySchema = z.object({ reason: z.string().trim().min(5).max(500) }).strict();
+export const beneficiaryLifecycleReasonSchema = z.object({ reason: z.string().trim().min(5).max(500) }).strict();
 
 export const createBeneficiarySchema = z.object(beneficiaryFields).strict();
 

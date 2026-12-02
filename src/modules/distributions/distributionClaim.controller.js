@@ -467,7 +467,7 @@ export const reissueQrToken = asyncHandler(async (req, res) => {
           beneficiaryId: qrToken.beneficiaryId,
         },
       },
-      select: { allocationId: true, allocationStatus: true },
+      select: { allocationId: true, allocationStatus: true, enrollment: { select: { status: true } } },
     });
     const claim = await tx.claim.findUnique({
       where: {
@@ -480,14 +480,15 @@ export const reissueQrToken = asyncHandler(async (req, res) => {
     });
     if (
       schedule?.status !== "SCHEDULED"
-      || schedule.beneficiary?.status === "ARCHIVED"
+      || schedule.beneficiary?.status !== "ACTIVE"
       || allocation?.allocationStatus !== "ALLOCATED"
+      || allocation.enrollment?.status !== "APPROVED"
       || claim
     ) {
       throw new AppError(
         409,
         "QR_TOKEN_REISSUE_NOT_ELIGIBLE",
-        "The beneficiary must have an active schedule, active allocation, and no claim.",
+        "QR replacement requires an active beneficiary, approved enrollment, scheduled appointment, and available allocation. A claim must not already exist.",
       );
     }
     const expiresAt = distributionQrExpiry(distribution, schedule.slot.slotEnd);

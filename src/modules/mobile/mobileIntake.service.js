@@ -260,10 +260,13 @@ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
   await attachIntakeFiles(tx, intake, beneficiaryId);
   const program = intake.details.program;
   let details;
+  let notifications = [];
   if (program) {
     let application;
     try {
-      application = await submitBeneficiaryEnrollment(tx, beneficiaryId, program.programId);
+      const submitted = await submitBeneficiaryEnrollment(tx, beneficiaryId, program.programId);
+      application = submitted.enrollment;
+      notifications = submitted.notifications;
     } catch (error) {
       if (!(error instanceof AppError) || (!error.code.startsWith("PROGRAM_") && error.code !== "MISSING_REQUIRED_DOCUMENTS")) throw error;
       application = { status: error.code, message: error.message };
@@ -271,6 +274,7 @@ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
     details = { ...intake.details, program: { ...program, application } };
   }
   await finishIntake(tx, intake, "COMPLETED", {}, undefined, details);
+  return { registrationProgram: details?.program ?? null, notifications };
 }
 
 export async function reviewBurialIntake(intakeId, staff, input) {

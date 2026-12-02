@@ -29,8 +29,8 @@ function fixture(t, options = {}) {
       Object.assign(record, args.data); writes++;
       return { count: 1 };
     } },
-    schedule: { findUnique: async () => ({ status: options.scheduleStatus ?? 'SCHEDULED', slot: { slotEnd: new Date(options.ended ? '2000-01-01' : '2099-11-11T04:00:00Z') } }) },
-    distributionAllocation: { findUnique: async () => ({ allocationStatus: options.allocationStatus ?? 'ALLOCATED' }) },
+    schedule: { findUnique: async () => ({ status: options.scheduleStatus ?? 'SCHEDULED', beneficiary: { status: options.beneficiaryStatus ?? 'ACTIVE' }, slot: { slotEnd: new Date(options.ended ? '2000-01-01' : '2099-11-11T04:00:00Z') } }) },
+    distributionAllocation: { findUnique: async () => ({ allocationStatus: options.allocationStatus ?? 'ALLOCATED', enrollment: { status: options.enrollmentStatus ?? 'APPROVED' } }) },
     claim: { findUnique: async () => options.hasClaim ? { claimId: 'existing-claim' } : null },
     auditLog: { create: async args => { audits.push(args.data); } },
   };
@@ -55,7 +55,7 @@ for (const options of [{ qrStatus: 'ACTIVE' }, { qrStatus: 'REVOKED' }, { qrStat
     assert.equal(JSON.stringify(state.audits()).includes(result.data.qrToken.token), false);
   });
 }
-for (const options of [{ qrStatus: 'USED' }, { ended: true }, { hasClaim: true }, { scheduleStatus: 'CHECKED_IN' }, { allocationStatus: 'CANCELLED' }, { eventStatus: 'CLOSED' }, { concurrent: true }]) {
+for (const options of [{ qrStatus: 'USED' }, { ended: true }, { hasClaim: true }, { scheduleStatus: 'CHECKED_IN' }, { allocationStatus: 'CANCELLED' }, { beneficiaryStatus: 'SUSPENDED' }, { enrollmentStatus: 'PENDING' }, { eventStatus: 'CLOSED' }, { concurrent: true }]) {
   test(`QR replacement preserves claim/schedule/concurrency guards: ${JSON.stringify(options)}`, async t => {
     const state = fixture(t, options);
     await assert.rejects(invoke('SYSTEM_ADMIN'), error => error.statusCode === 409);

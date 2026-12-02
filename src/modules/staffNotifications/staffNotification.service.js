@@ -127,14 +127,14 @@ export function publishStaffNotificationCreated(notification, publish = publishR
   });
 }
 
-export async function notifyStaffScope({
+export async function createStaffScopeNotifications({
   barangayId,
   notificationType,
   title,
   message,
   targetPaths,
   deduplicationKey,
-}, { database = prisma, publish = publishRealtimeEvent } = {}) {
+}, database = prisma) {
   const users = await database.user.findMany({
     where: {
       isActive: true,
@@ -145,7 +145,7 @@ export async function notifyStaffScope({
     },
     select: { userId: true, role: true },
   });
-  const created = await Promise.all(users.map(async (user) => ({
+  return Promise.all(users.map(async (user) => ({
     userId: user.userId,
     notification: await createStaffNotification({
       userId: user.userId,
@@ -156,6 +156,10 @@ export async function notifyStaffScope({
       deduplicationKey,
     }, database),
   })));
+}
+
+export async function notifyStaffScope(input, { database = prisma, publish = publishRealtimeEvent } = {}) {
+  const created = await createStaffScopeNotifications(input, database);
   await Promise.all(created.map(({ userId, notification }) => publishStaffNotificationCreated(
     { ...notification, userId },
     publish,

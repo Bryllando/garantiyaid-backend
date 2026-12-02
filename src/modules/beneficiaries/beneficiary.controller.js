@@ -85,7 +85,11 @@ export const getBeneficiary = asyncHandler(async (req, res) => {
     req.staffUser,
   );
 
-  res.status(200).json({ success: true, data: { beneficiary } });
+  const intake = beneficiary.mobileAccount?.status === "LINKED" ? await prisma.mobileIntake.findFirst({
+    where: { kind: "REGISTRATION", status: "COMPLETED", account: { beneficiaryId: beneficiary.beneficiaryId } },
+    select: { details: true },
+  }) : null;
+  res.status(200).json({ success: true, data: { beneficiary: { ...beneficiary, registrationProgram: intake?.details?.program } } });
 });
 
 export const updateBeneficiary = asyncHandler(async (req, res) => {
@@ -147,6 +151,33 @@ export const archiveBeneficiary = asyncHandler(async (req, res) => {
     publishBeneficiaryEvent(beneficiaryId, { type: BENEFICIARY_REMOVED_NOTICE, notificationId: notification.notificationId });
     leaveBeneficiaryRoom(beneficiaryId);
   }
+  res.json({ success: true, data: { beneficiary } });
+});
+
+export const restoreBeneficiary = asyncHandler(async (req, res) => {
+  const { beneficiaryId } = req.validatedParams;
+  const { reason } = req.validatedBody;
+  const beneficiary = await writeBeneficiary(async (tx) => {
+    const existing = await getBeneficiaryOrThrow(beneficiaryId, req.staffUser, tx);
+    if (existing.status !== "ARCHIVED") {
+      throw new AppError(409, "BENEFICIARY_NOT_ARCHIVED", "Only archived beneficiary records can be restored.");
+    }
+    const archive = await tx.auditLog.findFirst({
+      where: { entityAffected: "BENEFICIARY", recordId: beneficiaryId, action: "BENEFICIARY_ARCHIVED" },
+      orderBy: [{ createdAt: "desc" }, { auditId: "desc" }],
+      select: { auditId: true, details: true },
+    });
+    const previousStatus = archive?.details?.previousStatus;
+    // A record without a prior status needs an explicit activation decision.
+    const status = ["ACTIVE", "INACTIVE", "SUSPENDED"].includes(previousStatus) ? previousStatus : "INACTIVE";
+    const restored = await tx.beneficiary.update({ where: { beneficiaryId },
+      data: { status, archiveReason: null }, select: beneficiarySelect });
+    await tx.auditLog.create({ data: {
+      userId: req.auth.userId, action: "BENEFICIARY_RESTORED", entityAffected: "BENEFICIARY", recordId: beneficiaryId,
+      ipAddress: clientIpAddress(req), details: { reason, previousStatus: "ARCHIVED", restoredStatus: status, archiveAuditId: archive?.auditId ?? null },
+    } });
+    return restored;
+  });
   res.json({ success: true, data: { beneficiary } });
 });
 

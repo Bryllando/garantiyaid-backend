@@ -4,7 +4,7 @@ import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { philippineDate } from "../../lib/philippine-date.js";
 import { ELIGIBILITY_STATUSES, evaluateEnrollmentEligibility } from "../enrollments/enrollmentEligibility.service.js";
-import { assertRequiredDocuments } from "../enrollments/enrollment.service.js";
+import { assertRequiredDocuments, openProgramEnrollmentWhere } from "../enrollments/enrollment.service.js";
 import {
   assertProgramCriteriaValid,
   assertProgramDetailsValid,
@@ -66,9 +66,10 @@ export const createProgram = asyncHandler(async (req, res) => {
 });
 
 export const listPrograms = asyncHandler(async (req, res) => {
-  const { page, pageSize, status, search } = req.validatedQuery;
+  const { page, pageSize, status, search, acceptingApplications } = req.validatedQuery;
   const where = {
     ...(status ? { status } : {}),
+    ...(acceptingApplications ? { AND: [openProgramEnrollmentWhere()] } : {}),
     ...(search ? {
       OR: [
         { programName: { contains: search, mode: "insensitive" } },

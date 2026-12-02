@@ -1,4 +1,5 @@
 import { decideIdentity } from "../mobile/mobileIdentity.service.js";
+import { publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { Router } from "express";
 import { z } from "zod";
 import prisma from "../../lib/prisma.js";
@@ -202,7 +203,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
   const scope = beneficiaryAccessScope(req.staffUser);
   const ipAddress = clientIpAddress(req);
   try {
-    const account = await prisma.$transaction(async tx => {
+    const { account, registrationProgram, notifications } = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
         ...accountSelect, phoneLogin: { select: { verifiedAt: true } },
@@ -252,16 +253,18 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
           ...(inPerson && { identityStatus: "REQUIRED" }) },
       });
       if (updated.count !== 1) throw conflict();
-      if (intake && linking) await completeRegistrationIntake(tx, intake, beneficiaryId);
+      const completion = intake && linking ? await completeRegistrationIntake(tx, intake, beneficiaryId) : null;
       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
       await tx.auditLog.create({ data: {
         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
           ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }) },
       } });
-      return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
+      const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
+      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [] };
     }, { isolationLevel: "Serializable" });
-    res.json({ success: true, data: { account } });
+    for (const notice of notifications) publishStaffNotificationCreated(notice);
+    res.json({ success: true, data: { account: { ...account, registrationProgram } } });
   } catch (error) {
     if (error.code === "P2034") throw conflict();
     if (registering && error.code === "P2002") throw new AppError(409, "POSSIBLE_DUPLICATE_BENEFICIARY", "The email or PhilSys number may belong to an existing beneficiary. Search the records before continuing.");

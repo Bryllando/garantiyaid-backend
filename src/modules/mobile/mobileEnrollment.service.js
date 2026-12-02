@@ -1,6 +1,8 @@
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 import { assertProgramAcceptsEnrollment, assertRequiredDocuments } from "../enrollments/enrollment.service.js";
+import { ENROLLMENT_READ_ROLES } from "../enrollments/enrollment.policy.js";
+import { createStaffScopeNotifications, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { lockMobileSession } from "./mobile.service.js";
 
 const enrollmentResult = { enrollmentId: true, status: true };
@@ -18,7 +20,7 @@ export async function getMobileApplicationProgram(database, programId) {
 export async function submitBeneficiaryEnrollment(database, beneficiaryId, programId) {
   const identity = { beneficiaryId, programId };
   const existing = await database.enrollment.findUnique({ where: { beneficiaryId_programId: identity }, select: enrollmentResult });
-  if (existing && existing.status !== "NEEDS_CORRECTION") return existing;
+  if (existing && existing.status !== "NEEDS_CORRECTION") return { enrollment: existing, notifications: [] };
 
   const program = await getMobileApplicationProgram(database, programId);
   const documents = await database.beneficiaryDocument.findMany({ where: { beneficiaryId, reviewStatus: { in: ["SUBMITTED", "ACCEPTED"] } },
@@ -29,26 +31,44 @@ export async function submitBeneficiaryEnrollment(database, beneficiaryId, progr
     ...submission, status: "PENDING", reviewedById: null, reviewedAt: null, reviewNotes: null,
   }, select: enrollmentResult }) : await database.enrollment.create({ data: { ...identity, ...submission }, select: enrollmentResult });
 
-  await database.auditLog.create({ data: {
+  const { auditId } = await database.auditLog.create({ data: {
     actorType: "BENEFICIARY", action: existing ? "ENROLLMENT_RESUBMITTED" : "ENROLLMENT_SUBMITTED", entityAffected: "ENROLLMENT",
     recordId: enrollment.enrollmentId, details: { beneficiaryId, programId, source: "MOBILE_APP", status: enrollment.status },
+  }, select: { auditId: true } });
+  const person = await database.beneficiary.findUniqueOrThrow({ where: { beneficiaryId }, select: {
+    firstName: true, middleName: true, lastName: true, barangayId: true,
+    barangay: { select: { barangayName: true } },
   } });
-  return enrollment;
+  const name = [person.firstName, person.middleName, person.lastName].filter(Boolean).join(" ");
+  const target = `/enrollments?enrollment=${enrollment.enrollmentId}`;
+  const deliveries = await createStaffScopeNotifications({
+    barangayId: person.barangayId, notificationType: "MOBILE_ENROLLMENT_SUBMITTED",
+    title: existing ? "Mobile program application resubmitted" : "New mobile program application",
+    message: `${name} from Barangay ${person.barangay.barangayName} ${existing ? "resubmitted" : "applied for"} ${program.programName}.`,
+    targetPaths: Object.fromEntries(ENROLLMENT_READ_ROLES.map(role => [role, target])),
+    deduplicationKey: `mobile-enrollment:${auditId}`,
+  }, database);
+  return { enrollment, notifications: deliveries.map(({ userId, notification }) => ({ ...notification, userId })) };
 }
 
 export async function submitMobileEnrollment(session, programId) {
-  try {
-    return await prisma.$transaction(async tx => {
-      const account = await lockMobileSession(tx, session);
-      if (account.link.status !== "LINKED" || !account.beneficiaryId) {
-        throw new AppError(409, "LINK_REQUIRED", "Connect your beneficiary record before applying for a program.");
-      }
-      return submitBeneficiaryEnrollment(tx, account.beneficiaryId, programId);
-    }, { isolationLevel: "Serializable" });
-  } catch (error) {
-    if (["P2002", "P2025", "P2034"].includes(error.code)) {
+  const submit = () => prisma.$transaction(async tx => {
+    const account = await lockMobileSession(tx, session);
+    if (account.link.status !== "LINKED" || !account.beneficiaryId) {
+      throw new AppError(409, "LINK_REQUIRED", "Connect your beneficiary record before applying for a program.");
+    }
+    return submitBeneficiaryEnrollment(tx, account.beneficiaryId, programId);
+  }, { isolationLevel: "Serializable" });
+  const retryable = error => ["P2002", "P2025", "P2034"].includes(error.code);
+  const { enrollment, notifications } = await submit().catch(async error => {
+    if (!retryable(error)) throw error;
+    try {
+      return await submit();
+    } catch (retryError) {
+      if (!retryable(retryError)) throw retryError;
       throw new AppError(409, "ENROLLMENT_CONCURRENT_CHANGE", "The application changed. Refresh and try again.");
     }
-    throw error;
-  }
+  });
+  for (const notice of notifications) publishStaffNotificationCreated(notice);
+  return enrollment;
 }

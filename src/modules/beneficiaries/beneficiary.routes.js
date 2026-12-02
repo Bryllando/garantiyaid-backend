@@ -10,11 +10,12 @@ import {
   getBeneficiary,
   listBeneficiaries,
   recordBiometricConsent,
+  restoreBeneficiary,
   updateBeneficiary,
 } from "./beneficiary.controller.js";
 import {
-  archiveBeneficiarySchema,
   beneficiaryIdSchema,
+  beneficiaryLifecycleReasonSchema,
   beneficiaryListQuerySchema,
   createBeneficiarySchema,
   createBiometricConsentSchema,
@@ -81,8 +82,15 @@ beneficiaryRoutes.post(
   "/:beneficiaryId/archive",
   authorizeRoles("SYSTEM_ADMIN"),
   validateParams(beneficiaryIdSchema),
-  validateBody(archiveBeneficiarySchema),
+  validateBody(beneficiaryLifecycleReasonSchema),
   archiveBeneficiary,
+);
+beneficiaryRoutes.post(
+  "/:beneficiaryId/restore",
+  authorizeRoles("SYSTEM_ADMIN"),
+  validateParams(beneficiaryIdSchema),
+  validateBody(beneficiaryLifecycleReasonSchema),
+  restoreBeneficiary,
 );
 beneficiaryRoutes.post(
   "/:beneficiaryId/biometric-consents",

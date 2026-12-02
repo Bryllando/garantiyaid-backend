@@ -119,6 +119,15 @@ test("only active programs inside the application period accept submissions", ()
   );
 });
 
+test("program application dates follow the inclusive Philippine calendar day", () => {
+  const date = new Date("2026-08-10T00:00:00.000Z");
+  const program = { status: "ACTIVE", applicationStartDate: date, applicationEndDate: date };
+  assert.throws(() => assertProgramAcceptsEnrollment(program, new Date("2026-08-09T15:59:59Z")), { code: "PROGRAM_APPLICATION_NOT_STARTED" });
+  assert.doesNotThrow(() => assertProgramAcceptsEnrollment(program, new Date("2026-08-09T16:00:00Z")));
+  assert.doesNotThrow(() => assertProgramAcceptsEnrollment(program, new Date("2026-08-10T15:59:59Z")));
+  assert.throws(() => assertProgramAcceptsEnrollment(program, new Date("2026-08-10T16:00:00Z")), { code: "PROGRAM_APPLICATION_CLOSED" });
+});
+
 test("enrollment state actions cannot skip the review flow", () => {
   assert.doesNotThrow(() => assertEnrollmentStatus(
     { status: "PENDING" },
