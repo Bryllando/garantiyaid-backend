@@ -52,11 +52,12 @@ test("existing beneficiary → phone login → admin identity approval → one w
   const program = await prisma.program.create({ data: { programName: "Test " + suffix, programCode: suffix, programType: "CASH_ASSISTANCE",
     grantAmount: 1000, budgetAmount: 10000, status: "ACTIVE", createdById: admin.id } });
   const { enrollmentId } = await prisma.enrollment.create({ data: { beneficiaryId, programId: program.programId, submittedById: admin.id, reviewedById: dswd.id, reviewedAt: new Date(), status: "APPROVED" } });
-  async function assignment(offset, deliveryMode) {
+  async function assignment(offset, deliveryMode, verificationRequirement = "QR") {
     const date = new Date(Date.now() + offset * 86400000);
     const event = await prisma.distribution.create({ data: { programId: program.programId, createdById: admin.id, title: "Test event", distributionDate: date,
       startTime: new Date("1970-01-01T08:00Z"), endTime: new Date("1970-01-01T09:00Z"), slotDurationMinutes: 60, location: "Test hall", barangayId,
-      status: "OPEN", deliveryMode, ...(deliveryMode === "PHYSICAL_GOODS" ? { packageName: "Test pack", packageUnit: "pack", packageQuantity: 1 } : {}) } });
+      status: "OPEN", deliveryMode, verificationRequirement,
+      ...(deliveryMode === "PHYSICAL_GOODS" ? { packageName: "Test pack", packageUnit: "pack", packageQuantity: 1 } : {}) } });
     const { distributionId } = event;
     const slot = await prisma.distributionSlot.create({ data: { distributionId, sessionId: randomUUID(), sessionLabel: "Fixture", location: "Test hall",
       slotStart: date, slotEnd: new Date(+date + 3600000), capacity: 1, slotStatus: "FULL" } });
@@ -72,20 +73,38 @@ test("existing beneficiary → phone login → admin identity approval → one w
   const { accessToken } = await ok("/mobile/auth/otp/verify", null, { contactNumber, code: registration.developmentOtp, purpose: "register" });
   assert.equal((await ok(base, accessToken)).linkStatus, "PENDING");
   assert.equal((await request(base + "/wallet", accessToken)).status, 409);
+  const bytes = Buffer.alloc(1024, 1);
+  bytes.set([0xff, 0xd8, 0xff]);
+  const image = new Blob([bytes], { type: "image/jpeg" });
+  const registrationEvidence = new FormData();
+  registrationEvidence.append("submission", JSON.stringify({ kind: "REGISTRATION", details: { ...person, sex: "FEMALE" },
+    documents: [{ documentType: "VALID_ID" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true }));
+  registrationEvidence.append("documents", image, "fixture-id.jpg");
+  registrationEvidence.append("selfie", image, "fixture-selfie.jpg");
+  const { intake } = await ok("/mobile/intakes", accessToken, registrationEvidence);
+  let matches = true;
+  const transport = globalThis.fetch;
+  env.biometricProcessorMode = "REMOTE";
+  env.biometricServiceUrl = "https://fixture.invalid";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url) !== "https://fixture.invalid/represent") return transport(url, options);
+    const live = options.body.get("anti_spoofing") === "true";
+    const embedding = Array(512).fill(0);
+    embedding[live && !matches ? 1 : 0] = 1;
+    return Response.json({ results: [{ embedding }] });
+  });
   const login = await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { contactNumber } });
   const review = "/mobile-account-requests/" + login.linkId;
-  await ok(review + "/decision", admin.token, { decision: "LINK", revision: 1, beneficiaryId, confirmedIdentity: true, note: "Fixture identity compared." });
+  const { account } = await ok(review, admin.token);
+  const match = await ok(`/mobile-account-requests/intakes/${intake.intakeId}/face-check`, admin.token, { beneficiaryId, revision: intake.revision });
+  await ok(review + "/decision", admin.token, { decision: "LINK", revision: account.revision, intakeRevision: match.revision,
+    beneficiaryId, confirmedIdentity: true, note: "Fixture identity compared." });
   assert.equal(await prisma.beneficiary.count(), before);
   assert.equal((await ok(base, accessToken)).id, beneficiaryId);
   assert.equal((await ok(base + "/overview", accessToken)).nextSchedule.distributionId, cash);
   assert.equal((await request(base + "/claim-pass", accessToken, {})).status, 403);
 
-  const bytes = Buffer.alloc(1024, 1);
-  bytes.set([0xff, 0xd8, 0xff]);
-  const image = new Blob([bytes], { type: "image/jpeg" });
-  const document = new FormData();
-  document.append("documentType", "VALID_ID"); document.append("file", image, "fixture-id.jpg");
-  const { id: documentId } = await ok(base + "/documents", accessToken, document);
+  const { documentId } = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId, documentType: "VALID_ID" } });
   const { policy } = await ok(base + "/biometrics", accessToken);
   const { consent } = await ok(base + "/biometric-consents", accessToken, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
   function selfie() {
@@ -95,15 +114,8 @@ test("existing beneficiary → phone login → admin identity approval → one w
   }
   env.biometricProcessorMode = "SIMULATED";
   assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "CORRECTION");
-  let matches = false;
-  const transport = globalThis.fetch;
-  env.biometricProcessorMode = "REMOTE"; env.biometricServiceUrl = "https://fixture.invalid";
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (url !== "https://fixture.invalid/represent") return transport(url, options);
-    const live = options.body.get("anti_spoofing") === "true";
-    const embedding = Array(128).fill(0); embedding[live && !matches ? 1 : 0] = 1;
-    return Response.json({ results: [{ embedding }] });
-  });
+  matches = false;
+  env.biometricProcessorMode = "REMOTE";
   assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "CORRECTION");
   matches = true;
   assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "MATCHED");
@@ -134,6 +146,14 @@ test("existing beneficiary → phone login → admin identity approval → one w
   assert.equal(wallet.transactions.length, 1);
   assert.equal(wallet.transactions[0].reference, accepted.data.ledgerReference);
   const goods = await assignment(1, "PHYSICAL_GOODS");
+  const combined = await assignment(3, "PHYSICAL_CASH", "QR_AND_BIOMETRIC");
+  const face = await assignment(4, "PHYSICAL_GOODS", "BIOMETRIC");
+  const { pickups } = await ok(base + "/wallet", accessToken);
+  assert.deepEqual(pickups.map(({ distributionId, verificationRequirement, canShowQr }) => ({ distributionId, verificationRequirement, canShowQr })), [
+    { distributionId: goods, verificationRequirement: "QR", canShowQr: true },
+    { distributionId: combined, verificationRequirement: "QR_AND_BIOMETRIC", canShowQr: true },
+    { distributionId: face, verificationRequirement: "BIOMETRIC", canShowQr: false },
+  ]);
   const goodsPass = await ok(base + "/claim-pass", accessToken, {});
   const goodsScan = { token: goodsPass.claimCode };
   const goodsClaim = await ok(claimPath(goods) + "verify-qr", dswd.token, goodsScan, randomUUID());

@@ -106,6 +106,7 @@ export async function getMobileWallet(session) {
         amount: cash ? Number(amount) : null,
         package: cash ? null : { name: distribution.packageName, unit: distribution.packageUnit, quantity: distribution.packageQuantity },
         ...distributionSlotToResponse(schedule.slot), queueNumber: schedule.queueNumber,
+        verificationRequirement: distribution.verificationRequirement,
         canShowQr: status === "scheduled" && QR_VERIFICATION_REQUIREMENTS.includes(distribution.verificationRequirement),
       }];
     })).sort((a, b) => a.slotStart.localeCompare(b.slotStart) || a.scheduleId.localeCompare(b.scheduleId));
