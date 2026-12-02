@@ -30,7 +30,7 @@ const intakeParams = z.object({ intakeId: z.uuid() });
 const intakeRevision = z.int().positive().optional();
 const decisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("LINK"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000) }).strict(),
-  z.object({ decision: z.literal("REGISTER_AND_LINK"), beneficiary: createBeneficiarySchema, confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000) }).strict(),
+  z.object({ decision: z.literal("REGISTER_AND_LINK"), beneficiary: createBeneficiarySchema, confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), verificationMethod: z.literal("IN_PERSON").optional() }).strict(),
   z.object({ decision: z.literal("RECOVERY"), beneficiaryId: z.uuid(), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(500) }).strict(),
   z.object({ decision: z.literal("REJECT"), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), targets: intakeCorrectionSchema.shape.targets }).strict(),
 ]);
@@ -39,10 +39,10 @@ const accountSelect = {
   birthDate: true, barangayId: true, beneficiaryId: true, reviewNote: true, reviewedAt: true, createdAt: true,
 };
 const staffAccountSelect = { ...accountSelect, identityStatus: true, identityNote: true, identityDocumentId: true, beneficiary: { select: beneficiarySelect },
-  phoneLogin: { select: { linkId: true } },
+  phoneLogin: { select: { verifiedAt: true } },
   intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, status: true, submittedAt: true } } };
 function staffAccountResponse({ phoneLogin, ...account }) {
-  return { ...account, awaitingEvidence: account.status === "PENDING" && Boolean(phoneLogin) && account.intakes.length === 0 };
+  return { ...account, phoneVerified: Boolean(phoneLogin?.verifiedAt), awaitingEvidence: account.status === "PENDING" && Boolean(phoneLogin) && account.intakes.length === 0 };
 }
 const conflict = () => new AppError(409, "MOBILE_LINK_CONFLICT", "This request or beneficiary link has changed. Refresh the requests before continuing.");
 
@@ -186,16 +186,20 @@ staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncH
 
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
   const { accountId } = req.validatedParams;
-  const { decision, revision, note, targets, intakeRevision: evidenceRevision, beneficiary: registration } = req.validatedBody;
+  const { decision, revision, note, targets, intakeRevision: evidenceRevision, beneficiary: registration, verificationMethod } = req.validatedBody;
   const registering = decision === "REGISTER_AND_LINK";
   const linking = decision === "LINK" || registering;
+  const inPerson = verificationMethod === "IN_PERSON";
+  if (inPerson && req.staffUser.role !== "SYSTEM_ADMIN") {
+    throw new AppError(403, "IN_PERSON_REVIEW_FORBIDDEN", "A System Administrator must complete the in-person identity review.");
+  }
   const scope = beneficiaryAccessScope(req.staffUser);
   const ipAddress = clientIpAddress(req);
   try {
     const account = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
-        ...accountSelect, phoneLogin: { select: { linkId: true } },
+        ...accountSelect, phoneLogin: { select: { verifiedAt: true } },
         intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true } },
       } });
       if (!existing) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
@@ -215,7 +219,16 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
         if (!beneficiary) throw new AppError(404, "BENEFICIARY_NOT_FOUND", "An active beneficiary in your authorized area was not found.");
         if (beneficiary.barangayId !== existing.barangayId) throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The requested barangay differs from the beneficiary record. Correct the request or verified record before linking.");
       }
-      if (intake && linking) await assertIntakeMatch(tx, intake, beneficiaryId);
+      if (inPerson) {
+        if (!existing.phoneLogin?.verifiedAt || !intake?.files.some(file => file.isPhotoId)) {
+          throw new AppError(409, "IN_PERSON_REVIEW_EVIDENCE_REQUIRED", "In-person review requires a phone-verified request with a submitted photo ID.");
+        }
+        if (!["NOT_CHECKED", "UNAVAILABLE"].includes(intake.faceCheck?.result)) {
+          throw new AppError(409, "IN_PERSON_REVIEW_UNAVAILABLE", "Review the latest face-check result. A failed match requires a correction.");
+        }
+      } else if (intake && linking) {
+        await assertIntakeMatch(tx, intake, beneficiaryId);
+      }
       if (registering) {
         if (registration.barangayId && registration.barangayId !== existing.barangayId) {
           throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The new record must use the request's barangay. Request a correction if the barangay is wrong.");
@@ -229,14 +242,16 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       }
       const updated = await tx.mobileBeneficiaryAccount.updateMany({
         where: { accountId, status: "PENDING", revision, ...scope },
-        data: { status: linking ? "LINKED" : "REJECTED", beneficiaryId: linking ? beneficiaryId : null, revision: { increment: 1 }, reviewNote: registering ? null : decision === "RECOVERY" ? "Contact the barangay office for assisted account recovery using your existing record." : note, reviewedAt: new Date(), reviewedById: req.auth.userId },
+        data: { status: linking ? "LINKED" : "REJECTED", beneficiaryId: linking ? beneficiaryId : null, revision: { increment: 1 }, reviewNote: registering ? null : decision === "RECOVERY" ? "Contact the barangay office for assisted account recovery using your existing record." : note, reviewedAt: new Date(), reviewedById: req.auth.userId,
+          ...(inPerson && { identityStatus: "REQUIRED" }) },
       });
       if (updated.count !== 1) throw conflict();
       if (intake && linking) await completeRegistrationIntake(tx, intake, beneficiaryId);
       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
       await tx.auditLog.create({ data: {
         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
-        ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note },
+        ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
+          ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }) },
       } });
       return tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
     }, { isolationLevel: "Serializable" });

@@ -94,13 +94,13 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const earlyLink = await request(decision, facilitator.token, { ...staffVerification, decision: "LINK", beneficiaryId, revision: waiting.revision });
   assert.equal(earlyLink.error?.code, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED");
   const image = new Blob([Buffer.from([0xff, 0xd8, 0xff, ...Array(512).fill(1)])], { type: "image/jpeg" });
-  function submit(details) {
+  function submit(details, token = mobile) {
     const form = new FormData();
     form.append("submission", JSON.stringify(details));
     const names = details.kind === "REGISTRATION" ? ["photo-id.jpg", "birth-certificate.jpg"] : ["fixture.jpg"];
     for (const name of names) form.append("documents", image, name);
     if (details.kind === "REGISTRATION") form.append("selfie", image, "selfie.jpg");
-    return request("/mobile/intakes", mobile, form);
+    return request("/mobile/intakes", token, form);
   }
   const programCatalog = await request("/mobile/beneficiaries/me/document-requirements", mobile);
   assert.ok(programCatalog.data.programs.some(program => program.id === programId), JSON.stringify(programCatalog.error));
@@ -200,4 +200,30 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(referral.beneficiaryId, beneficiaryId);
   assert.equal(referral.attachments.length, 1);
   assert.equal((await request("/mobile-account-requests/summary", facilitator.token)).data.pendingCount, 0);
+
+  const newPerson = { ...person, firstName: "Nora", lastName: "New Applicant" };
+  const newNumber = "+639170000002";
+  const newSignup = await request("/mobile/auth/register", null, { ...newPerson, contactNumber: newNumber });
+  const newLogin = await request("/mobile/auth/otp/verify", null, { contactNumber: newNumber, purpose: "register", code: newSignup.data.developmentOtp });
+  const { accessToken } = newLogin.data;
+  const newSubmission = await submit({ ...intakeInput, details: newPerson }, accessToken);
+  assert.equal(newSubmission.status, 200, JSON.stringify(newSubmission.error));
+  const newIntake = newSubmission.data.intake;
+  const newAccountPath = `/mobile-account-requests/${newIntake.intakeId}`;
+  const newAccount = (await request(newAccountPath, admin.token)).data.account;
+  assert.equal(newAccount.phoneVerified, true);
+  const inPerson = { ...staffVerification, decision: "REGISTER_AND_LINK", beneficiary: newPerson,
+    revision: newAccount.revision, intakeRevision: newIntake.revision, verificationMethod: "IN_PERSON" };
+  assert.equal((await request(`${newAccountPath}/decision`, facilitator.token, inPerson)).error.code, "IN_PERSON_REVIEW_FORBIDDEN");
+  const attempts = await Promise.all([1, 2].map(() => request(`${newAccountPath}/decision`, admin.token, inPerson)));
+  assert.deepEqual(attempts.map(attempt => attempt.status).sort(), [200, 409]);
+  const created = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: newAccount.accountId } });
+  assert.equal(created.status, "LINKED");
+  assert.equal(created.identityStatus, "REQUIRED");
+  assert.equal(await prisma.beneficiary.count({ where: { firstName: newPerson.firstName, lastName: newPerson.lastName } }), 1);
+  assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId: created.beneficiaryId } }), 2);
+  const linkAudit = await prisma.auditLog.findFirstOrThrow({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: created.accountId } });
+  assert.equal(linkAudit.userId, admin.user.userId);
+  assert.equal(linkAudit.details.verificationMethod, "IN_PERSON");
+  assert.equal((await request("/mobile/beneficiaries/me/claim-pass", accessToken, {})).error.code, "IDENTITY_APPROVAL_REQUIRED");
 });
