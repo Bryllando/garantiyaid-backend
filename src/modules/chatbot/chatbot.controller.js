@@ -28,6 +28,7 @@ import {
 } from "./chatbot.service.js";
 
 function chatbotSessionToken(req) {
+  if (req.mobileSession) return { mobileAccountId: req.mobileSession.accountId };
   const token = req.get(CHATBOT_SESSION_TOKEN_HEADER);
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
     throw new AppError(
@@ -48,14 +49,15 @@ function eventSession(session) {
 }
 
 export const createChatbotSession = asyncHandler(async (req, res) => {
-  const result = await createGenericChatbotSession(req.validatedBody);
+  const mobileAccountId = req.mobileSession?.accountId;
+  const result = await createGenericChatbotSession({ ...req.validatedBody, mobileAccountId });
   res.status(201).json({
     success: true,
     data: {
       ...result,
       genericGuidanceOnly: true,
-      beneficiaryAuthenticationAvailable: false,
-      warning: "Save the session token securely. It is returned only once and does not authorize personal-record access.",
+      beneficiaryAuthenticationAvailable: Boolean(mobileAccountId),
+      ...(mobileAccountId ? {} : { warning: "Save the session token securely. It is returned only once and does not authorize personal-record access." }),
     },
   });
 });

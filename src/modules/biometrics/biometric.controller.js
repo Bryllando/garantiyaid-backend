@@ -4,6 +4,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { getBeneficiaryOrThrow } from "../beneficiaries/beneficiary.service.js";
+import { saveBiometricEnrollment } from "./biometricEnrollment.service.js";
 import {
   assertBiometricConsentManageAllowed,
   assertBiometricDeleteAllowed,
@@ -14,7 +15,6 @@ import {
   assertBiometricReadAllowed,
 } from "./biometric.policy.js";
 import {
-  acquireBiometricEnrollmentLock,
   biometricDuplicateCasePublicSelect,
   biometricDuplicateCaseToResponse,
   biometricProcessingDisclosure,
@@ -22,10 +22,6 @@ import {
   biometricProfileToResponse,
   consentEffectiveStatus,
   consentToResponse,
-  duplicateScanWhere,
-  encryptBiometricTemplate,
-  findBiometricDuplicateMatch,
-  processBiometricEnrollment,
 } from "./biometric.service.js";
 
 const consentSelect = {
@@ -43,28 +39,6 @@ const consentSelect = {
     select: { biometricId: true, dataStatus: true },
   },
 };
-
-async function activeConsentOrThrow(beneficiaryId, consentId, database = prisma) {
-  const consent = await database.biometricConsent.findFirst({
-    where: {
-      beneficiaryId,
-      ...(consentId ? { consentId } : {}),
-      consentGiven: true,
-      revokedAt: null,
-      retentionUntil: { gt: new Date() },
-    },
-    select: consentSelect,
-    orderBy: { consentedAt: "desc" },
-  });
-  if (!consent) {
-    throw new AppError(
-      409,
-      "ACTIVE_BIOMETRIC_CONSENT_REQUIRED",
-      "A current, unrevoked biometric consent is required before enrollment.",
-    );
-  }
-  return consent;
-}
 
 export const listBiometricConsents = asyncHandler(async (req, res) => {
   assertBiometricReadAllowed(req.staffUser);
@@ -149,170 +123,24 @@ async function saveEnrollment(req, res, requireExistingProfile) {
   if (beneficiary.status !== "ACTIVE") {
     throw new AppError(409, "BENEFICIARY_NOT_ACTIVE", "Only an active beneficiary can enroll biometrics.");
   }
-  const consent = await activeConsentOrThrow(beneficiary.beneficiaryId, req.validatedBody.consentId);
-  let processing;
+  let enrollment;
   try {
-    processing = await processBiometricEnrollment(req.file);
-  } catch (error) {
-    await prisma.auditLog.create({
-      data: {
-        userId: req.auth.userId,
-        action: "BIOMETRIC_ENROLLMENT_REJECTED",
-        entityAffected: "BENEFICIARY",
-        recordId: beneficiary.beneficiaryId,
-        ipAddress: clientIpAddress(req),
-        details: {
-          reason: error.code ?? "PROCESSOR_ERROR",
-          processor: env.biometricProcessorMode,
-          rawCaptureStored: false,
-        },
-      },
+    // The same enrollment the beneficiary app uses, so face verification at claiming reads one profile.
+    enrollment = await saveBiometricEnrollment({
+      beneficiaryId: beneficiary.beneficiaryId,
+      consentId: req.validatedBody.consentId,
+      file: req.file,
+      requireExistingProfile,
+      actor: { userId: req.auth.userId },
+      ipAddress: clientIpAddress(req),
     });
-    throw error;
   } finally {
     req.file?.buffer?.fill(0);
   }
-  if (!processing.livenessPassed) {
-    await prisma.auditLog.create({
-      data: {
-        userId: req.auth.userId,
-        action: "BIOMETRIC_ENROLLMENT_REJECTED",
-        entityAffected: "BENEFICIARY",
-        recordId: beneficiary.beneficiaryId,
-        ipAddress: clientIpAddress(req),
-        details: {
-          reason: "LIVENESS_FAILED",
-          livenessScore: processing.livenessScore.toFixed(4),
-          processor: processing.processor,
-          rawCaptureStored: false,
-        },
-      },
-    });
-    throw new AppError(422, "BIOMETRIC_LIVENESS_FAILED", "Biometric enrollment failed liveness verification.");
-  }
-
-  const encryptedTemplate = encryptBiometricTemplate(
-    processing.embedding,
-    beneficiary.beneficiaryId,
-    consent.consentId,
-  );
-  let enrollment;
-  try {
-    enrollment = await prisma.$transaction(async (tx) => {
-      await acquireBiometricEnrollmentLock(tx);
-      const now = new Date();
-      const currentConsent = await activeConsentOrThrow(
-        beneficiary.beneficiaryId,
-        consent.consentId,
-        tx,
-      );
-      const existing = await tx.biometricData.findUnique({
-        where: { beneficiaryId: beneficiary.beneficiaryId },
-        select: { biometricId: true, dataStatus: true },
-      });
-      if (requireExistingProfile && !existing) {
-        throw new AppError(404, "BIOMETRIC_PROFILE_NOT_FOUND", "No biometric profile exists to re-enroll.");
-      }
-      if (!requireExistingProfile && existing) {
-        throw new AppError(409, "BIOMETRIC_PROFILE_ALREADY_EXISTS", "Use the re-enrollment endpoint to replace an existing profile.");
-      }
-      if (["PENDING_DUPLICATE_REVIEW", "DUPLICATE_BLOCKED"].includes(existing?.dataStatus)) {
-        throw new AppError(
-          409,
-          "BIOMETRIC_DUPLICATE_REVIEW_UNRESOLVED",
-          "This biometric profile has an unresolved duplicate decision and cannot be replaced.",
-        );
-      }
-
-      const comparisonProfiles = await tx.biometricData.findMany({
-        where: duplicateScanWhere(beneficiary.beneficiaryId, processing.model, now),
-        select: {
-          biometricId: true,
-          beneficiaryId: true,
-          consentId: true,
-          faceEmbedding: true,
-        },
-      });
-      const duplicate = findBiometricDuplicateMatch(processing.embedding, comparisonProfiles);
-      const profileData = {
-        enrolledById: req.auth.userId,
-        consentId: currentConsent.consentId,
-        faceEmbedding: encryptedTemplate,
-        insightfaceModel: processing.model,
-        dataStatus: duplicate ? "PENDING_DUPLICATE_REVIEW" : "ACTIVE",
-        livenessScore: processing.livenessScore,
-        livenessPassed: true,
-        verificationCount: 0,
-        lastVerifiedAt: null,
-      };
-      const profile = existing
-        ? await tx.biometricData.update({
-            where: { biometricId: existing.biometricId },
-            data: profileData,
-            select: { biometricId: true },
-          })
-        : await tx.biometricData.create({
-            data: { beneficiaryId: beneficiary.beneficiaryId, ...profileData },
-            select: { biometricId: true },
-          });
-      const duplicateCase = duplicate
-        ? await tx.biometricDuplicateCase.create({
-            data: {
-              candidateBeneficiaryId: beneficiary.beneficiaryId,
-              matchedBeneficiaryId: duplicate.profile.beneficiaryId,
-              candidateBiometricId: profile.biometricId,
-              matchedBiometricId: duplicate.profile.biometricId,
-              matchScore: duplicate.matchScore,
-              matchThreshold: env.biometricMatchThreshold,
-              detectedAt: now,
-            },
-            select: { duplicateCaseId: true, status: true, detectedAt: true },
-          })
-        : null;
-      await tx.auditLog.create({
-        data: {
-          userId: req.auth.userId,
-          action: duplicate
-            ? "BIOMETRIC_POSSIBLE_DUPLICATE_FLAGGED"
-            : existing ? "BIOMETRIC_PROFILE_REENROLLED" : "BIOMETRIC_PROFILE_ENROLLED",
-          entityAffected: duplicate ? "BIOMETRIC_DUPLICATE_CASE" : "BIOMETRIC_DATA",
-          recordId: duplicateCase?.duplicateCaseId ?? profile.biometricId,
-          ipAddress: clientIpAddress(req),
-          details: {
-            beneficiaryId: beneficiary.beneficiaryId,
-            consentId: currentConsent.consentId,
-            biometricId: profile.biometricId,
-            possibleDuplicate: Boolean(duplicate),
-            model: processing.model,
-            processor: processing.processor,
-            livenessPassed: true,
-            rawCaptureStored: false,
-            templateEncrypted: true,
-          },
-        },
-      });
-      return { biometricId: profile.biometricId, duplicateCase };
-    }, { isolationLevel: "Serializable" });
-  } catch (error) {
-    if (error.code === "P2034") {
-      throw new AppError(
-        409,
-        "BIOMETRIC_ENROLLMENT_CONCURRENT_CHANGE",
-        "Another biometric enrollment completed at the same time. Capture again so duplicate detection can use the latest profiles.",
-      );
-    }
-    throw error;
-  } finally {
-    processing.embedding?.fill(0);
-  }
-  const profile = await prisma.biometricData.findUniqueOrThrow({
-    where: { biometricId: enrollment.biometricId },
-    select: biometricProfileInternalSelect,
-  });
   return res.status(requireExistingProfile ? 200 : 201).json({
     success: true,
     data: {
-      biometricProfile: biometricProfileToResponse(profile),
+      biometricProfile: biometricProfileToResponse(enrollment.profile),
       processing: {
         ...biometricProcessingDisclosure,
         livenessPassed: true,

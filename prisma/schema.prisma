@@ -542,6 +542,7 @@ model BeneficiaryMobileAccount {
   challenges  BeneficiaryMobileOtp[]
   sessions    BeneficiaryMobileSession[]
   pushDevices BeneficiaryMobilePushDevice[]
+  chats       ChatbotSession[]
 
   @@map("beneficiary_mobile_accounts")
 }
@@ -820,7 +821,9 @@ model BiometricConsent {
 model BiometricData {
   biometricId       String              @id @default(uuid()) @map("biometric_id") @db.Uuid
   beneficiaryId     String              @unique @map("beneficiary_id") @db.Uuid
-  enrolledById      String              @map("enrolled_by") @db.Uuid
+  /// The staff member who captured the face; null when the beneficiary enrolled on their own phone (selfEnrolled).
+  enrolledById      String?             @map("enrolled_by") @db.Uuid
+  selfEnrolled      Boolean             @default(false) @map("self_enrolled")
   consentId         String              @unique @map("consent_id") @db.Uuid
   faceEmbedding     Bytes               @map("face_embedding") @db.ByteA
   insightfaceModel  String              @map("insightface_model") @db.VarChar(50)
@@ -833,7 +836,7 @@ model BiometricData {
   updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   beneficiary             Beneficiary                    @relation(fields: [beneficiaryId], references: [beneficiaryId])
-  enrolledBy              User                           @relation("BiometricEnroller", fields: [enrolledById], references: [userId])
+  enrolledBy              User?                          @relation("BiometricEnroller", fields: [enrolledById], references: [userId], onDelete: Restrict)
   consent                 BiometricConsent               @relation(fields: [consentId], references: [consentId])
   attempts                BiometricVerificationAttempt[]
   candidateDuplicateCases BiometricDuplicateCase[]       @relation("BiometricDuplicateCandidateProfile")
@@ -1301,6 +1304,9 @@ model StaffNotification {
 model ChatbotSession {
   sessionId        String               @id @default(uuid()) @map("session_id") @db.Uuid
   beneficiaryId    String?              @map("beneficiary_id") @db.Uuid
+  /// The beneficiary app login that owns this conversation (chat history follows the account across phones).
+  mobileAccountId  String?              @map("mobile_account_id") @db.Uuid
+  mobileHiddenAt   DateTime?            @map("mobile_hidden_at") @db.Timestamptz(6)
   accessTokenHash  String?              @unique @map("access_token_hash") @db.VarChar(64)
   language         String?              @db.VarChar(10)
   status           ChatbotSessionStatus @default(ACTIVE)
@@ -1320,6 +1326,7 @@ model ChatbotSession {
   updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   beneficiary   Beneficiary?     @relation(fields: [beneficiaryId], references: [beneficiaryId])
+  mobileAccount BeneficiaryMobileAccount? @relation(fields: [mobileAccountId], references: [accountId], onDelete: SetNull)
   assignedStaff User?            @relation("ChatbotAssignedStaff", fields: [assignedStaffId], references: [userId], onDelete: Restrict)
   resolvedBy    User?            @relation("ChatbotResolvedBy", fields: [resolvedById], references: [userId], onDelete: Restrict)
   messages      ChatbotMessage[]
@@ -1327,6 +1334,7 @@ model ChatbotSession {
   @@index([status, lastActivityAt])
   @@index([beneficiaryId, status, lastActivityAt])
   @@index([assignedStaffId, status, lastActivityAt])
+  @@index([mobileAccountId, startedAt])
   @@index([retentionUntil])
   @@map("chatbot_sessions")
 }

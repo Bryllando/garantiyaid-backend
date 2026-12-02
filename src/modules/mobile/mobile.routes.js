@@ -30,6 +30,9 @@ import { z } from "zod";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import { uploadBiometricCapture } from "../biometrics/biometric.upload.js";
 import { submitIdentity } from "./mobileIdentity.service.js";
+import { enrollMobileFace } from "./mobileFaceEnrollment.service.js";
+import mobileChatRoutes from "../chatbot/mobileChat.routes.js";
+import { clientIpAddress } from "../../utils/clientIp.js";
 import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
 import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
 import { submitMobileEnrollment } from "./mobileEnrollment.service.js";
@@ -100,6 +103,8 @@ mobileRoutes.get("/beneficiaries/me/notifications", asyncHandler(async (req, res
 mobileRoutes.patch("/beneficiaries/me/notifications/:notificationId/read", validateParams(mobileNotificationParamsSchema), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await readMobileNotification(req.mobileSession, req.validatedParams.notificationId) });
 }));
+// The beneficiary's own chatbot conversations, kept with the account (not the phone); signed in, linked or not.
+mobileRoutes.use("/beneficiaries/me/chat", mobileChatRoutes);
 mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
   assertMobileBeneficiaryAccess(req.mobileSession.account);
   if (req.method === "PATCH" && req.path === "/") return next();
@@ -110,6 +115,14 @@ mobileRoutes.post("/beneficiaries/me/identity", biometricRateLimiter, uploadBiom
   validateBody(z.object({ documentId: z.uuid(), consentId: z.uuid(), consentVersion: z.literal("id-selfie-v1") }).strict()), asyncHandler(async (req, res) => {
     res.json({ success: true, data: await submitIdentity(req.mobileSession, req.validatedBody, req.file) });
   }));
+// Face registration from the app: the same biometric profile the facilitator's face check reads at claiming.
+const faceEnrollmentBody = z.object({ consentId: z.preprocess((value) => (value === "" ? undefined : value), z.uuid().optional()) }).strict();
+for (const [path, reenroll] of [["/beneficiaries/me/biometrics/enroll", false], ["/beneficiaries/me/biometrics/re-enroll", true]]) {
+  mobileRoutes.post(path, biometricRateLimiter, uploadBiometricCapture, validateBody(faceEnrollmentBody), asyncHandler(async (req, res) => {
+    const result = await enrollMobileFace(req.mobileSession, req.validatedBody, req.file, { ipAddress: clientIpAddress(req), reenroll });
+    res.status(reenroll ? 200 : 201).json({ success: true, data: result });
+  }));
+}
 mobileRoutes.get("/beneficiaries/me/overview", asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store").json({ success: true, data: await getMobileOverview(req.mobileSession) });
 }));

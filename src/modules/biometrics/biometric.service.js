@@ -18,6 +18,7 @@ export const biometricProfilePublicSelect = {
   biometricId: true,
   beneficiaryId: true,
   enrolledById: true,
+  selfEnrolled: true,
   consentId: true,
   insightfaceModel: true,
   dataStatus: true,

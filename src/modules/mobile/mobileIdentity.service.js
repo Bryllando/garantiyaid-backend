@@ -5,8 +5,10 @@ import { compareIdentityPortrait } from "../biometrics/biometric.service.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { lockMobileSession } from "./mobile.service.js";
 
+// The beneficiary's active biometric consent, whether they agreed in the app or a facilitator recorded it in person.
+// Without a consentId: any active consent, so a consent renewed after the selfie still lets the Admin decide.
 const activeConsent = (beneficiaryId, consentId) => ({
-  beneficiaryId, consentId, recordedByBeneficiaryId: beneficiaryId, consentGiven: true, revokedAt: null,
+  beneficiaryId, ...(consentId ? { consentId } : {}), consentGiven: true, revokedAt: null,
   retentionUntil: { gt: new Date() },
 });
 const portraitTypes = ["VALID_ID", "PWD_ID", "SENIOR_CITIZEN_ID"];
@@ -25,7 +27,7 @@ export async function identityReviewEvidence(account) {
       select: { documentId: true, documentType: true, originalFileName: true, reviewStatus: true },
     }),
     identityStatus === "MATCHED" && identityConsentId ? prisma.biometricConsent.findFirst({
-      where: activeConsent(beneficiaryId, identityConsentId), select: { consentId: true },
+      where: activeConsent(beneficiaryId), select: { consentId: true },
     }) : null,
   ]);
   return {
@@ -85,7 +87,7 @@ export async function decideIdentity(accountId, userId, { decision, revision, no
     if (decision === "APPROVE") {
       const accepted = await tx.beneficiaryDocument.findFirst({ where: { ...portraitWhere(beneficiaryId, identityDocumentId), reviewStatus: "ACCEPTED" } });
       if (!accepted) throw new AppError(409,"ID_REVIEW_REQUIRED","Review and accept the matching photo ID in the beneficiary record first.");
-      if (!await tx.biometricConsent.findFirst({ where: activeConsent(beneficiaryId, identityConsentId) })) throw conflict();
+      if (!identityConsentId || !await tx.biometricConsent.findFirst({ where: activeConsent(beneficiaryId) })) throw conflict();
       if (!await tx.beneficiary.findFirst({ where: { beneficiaryId, status: "ACTIVE" } })) throw conflict();
     }
     const identityStatus = decision === "APPROVE" ? "APPROVED" : "CORRECTION";

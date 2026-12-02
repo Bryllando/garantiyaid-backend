@@ -22,7 +22,9 @@ export function hashMobileSecret(value) {
 }
 
 // What this server offers the app beyond the basic routes, so older and newer servers both work with one app.
-export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime"]);
+// chat_history: chatbot conversations follow the account (GET/POST /beneficiaries/me/chat/sessions).
+// face_enrollment: the beneficiary can register their face (POST /beneficiaries/me/biometrics/enroll).
+export const MOBILE_SERVER_FEATURES = Object.freeze(["notifications", "push_device", "realtime", "pickup_updates", "chat_history", "face_enrollment"]);
 
 export function mobileProfile(account) {
   const person = account.link?.beneficiary ?? account.registration;

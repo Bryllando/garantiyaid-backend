@@ -53,6 +53,8 @@ const chatbotSessionCoreSelect = {
   sessionId: true,
   beneficiaryId: true,
   accessTokenHash: true,
+  mobileAccountId: true,
+  mobileHiddenAt: true,
   language: true,
   status: true,
   isEscalated: true,
@@ -227,7 +229,10 @@ async function getOwnedSessionOrThrow(sessionId, token, database) {
     where: { sessionId },
     select: chatbotSessionCoreSelect,
   });
-  if (!session || !chatbotSessionTokenMatches(token, session.accessTokenHash)) {
+  const authorized = session && (typeof token === "string" ? chatbotSessionTokenMatches(token, session.accessTokenHash)
+    : Boolean(token?.mobileAccountId && session.mobileAccountId === token.mobileAccountId
+      && !session.mobileHiddenAt && session.retentionUntil > new Date()));
+  if (!authorized) {
     throw new AppError(404, "CHATBOT_SESSION_NOT_FOUND", "Chatbot session was not found.");
   }
   return session;
@@ -296,13 +301,14 @@ async function nextMessageSequence(transaction, sessionId, additionalMessages) {
   return (maximum._max.sequence ?? 0) + 1;
 }
 
-export async function createGenericChatbotSession({ language }, database = prisma, now = new Date()) {
-  const credential = createChatbotSessionCredential();
+export async function createGenericChatbotSession({ language, mobileAccountId }, database = prisma, now = new Date()) {
+  const credential = mobileAccountId ? null : createChatbotSessionCredential();
   const retentionUntil = new Date(now.getTime() + env.chatbotRetentionDays * 86_400_000);
   const session = await database.chatbotSession.create({
     data: {
       beneficiaryId: null,
-      accessTokenHash: credential.tokenHash,
+      ...(mobileAccountId && { mobileAccountId }),
+      accessTokenHash: credential?.tokenHash ?? null,
       language,
       status: "ACTIVE",
       isEscalated: false,
@@ -314,8 +320,7 @@ export async function createGenericChatbotSession({ language }, database = prism
   });
   return {
     session: chatbotSessionToResponse(session),
-    sessionToken: credential.token,
-    tokenHeader: "X-Chatbot-Session-Token",
+    ...(credential && { sessionToken: credential.token, tokenHeader: "X-Chatbot-Session-Token" }),
   };
 }
 
