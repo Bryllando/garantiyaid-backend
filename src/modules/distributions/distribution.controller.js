@@ -146,10 +146,16 @@ export const listDistributions = asyncHandler(async (req, res) => {
     programId,
     barangayId,
     status,
+    currentOnly,
     excludeCancelled,
     dateFrom,
     dateTo,
   } = req.validatedQuery;
+  const recentlyClosed = status === "RECENTLY_CLOSED";
+  const now = new Date();
+  const statusFilter = recentlyClosed ? "CLOSED" : status ?? (currentOnly === "true"
+    ? { in: ["DRAFT", "OPEN"] }
+    : excludeCancelled === "true" ? { not: "CANCELLED" } : undefined);
   const scopedBarangayId = resolveDistributionListBarangay(req.staffUser, barangayId);
   const where = {
     ...(search ? { OR: [
@@ -158,7 +164,8 @@ export const listDistributions = asyncHandler(async (req, res) => {
     ] } : {}),
     ...(programId ? { programId } : {}),
     ...(scopedBarangayId ? { barangayId: scopedBarangayId } : {}),
-    ...(status ? { status } : excludeCancelled === "true" ? { status: { not: "CANCELLED" } } : {}),
+    ...(statusFilter && { status: statusFilter }),
+    ...(recentlyClosed && { closedAt: { gte: new Date(now.getTime() - 30 * 86400000), lte: now } }),
     ...(dateFrom || dateTo ? {
       distributionDate: {
         ...(dateFrom ? { gte: dateFrom } : {}),
@@ -172,6 +179,7 @@ export const listDistributions = asyncHandler(async (req, res) => {
       where,
       select: distributionSelect,
       orderBy: [
+        ...(recentlyClosed ? [{ closedAt: "desc" }] : []),
         { distributionDate: "desc" },
         { startTime: "asc" },
         { distributionId: "asc" },
@@ -414,7 +422,7 @@ export const closeDistribution = asyncHandler(async (req, res) => {
       throw new AppError(409, "DISTRIBUTION_NOT_RECONCILED", "Refresh event review and resolve the listed findings before closing.", { reconciliation });
     }
     const transition = await tx.distribution.updateMany({
-      where: { distributionId, status: "OPEN" }, data: { status: "CLOSED" },
+      where: { distributionId, status: "OPEN" }, data: { status: "CLOSED", closedAt: now },
     });
     if (transition.count !== 1) throw new AppError(409, "DISTRIBUTION_STATUS_CHANGED", "The event changed while closing. Refresh and review its current status.");
     const missed = await tx.schedule.updateMany({
@@ -425,6 +433,7 @@ export const closeDistribution = asyncHandler(async (req, res) => {
     const credentials = await tx.qrToken.updateMany({ where: { distributionId, qrStatus: "ACTIVE" }, data: { qrStatus: "REVOKED" } });
     await tx.auditLog.create({ data: {
       userId: req.auth.userId, action: "DISTRIBUTION_CLOSED", entityAffected: "DISTRIBUTION", recordId: distributionId, ipAddress: clientIpAddress(req),
+      createdAt: now,
       details: { previousStatus: "OPEN", status: "CLOSED", notes: req.validatedBody.notes, missedScheduleCount: missed.count, closedSlotCount: slots.count, revokedCredentialCount: credentials.count, reconciliation },
     } });
     return true;

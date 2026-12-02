@@ -46,3 +46,20 @@ test('event register can skip cancelled records before pagination and still requ
     assert.deepEqual(list.mock.calls.at(-1).arguments[0].where, count.mock.calls.at(-1).arguments[0].where);
   }
 });
+
+test('current and closed history views filter before pagination using the closure timestamp', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-02T08:00:00Z') });
+  const list = t.mock.method(database.distribution, 'findMany', async () => []);
+  const count = t.mock.method(database.distribution, 'count', async () => 0);
+  const admin = { role: 'SYSTEM_ADMIN' };
+  await invoke(admin, { currentOnly: 'true' });
+  assert.deepEqual(list.mock.calls.at(-1).arguments[0].where, { status: { in: ['DRAFT', 'OPEN'] } });
+  await invoke(admin, { status: 'CLOSED' });
+  assert.deepEqual(list.mock.calls.at(-1).arguments[0].where, { status: 'CLOSED' });
+  await invoke(admin, { status: 'RECENTLY_CLOSED', page: 2, pageSize: 5 });
+  const recent = list.mock.calls.at(-1).arguments[0];
+  assert.deepEqual(recent.where, { status: 'CLOSED', closedAt: { gte: new Date('2026-11-02T08:00:00Z'), lte: new Date('2026-12-02T08:00:00Z') } });
+  assert.deepEqual(recent.where, count.mock.calls.at(-1).arguments[0].where);
+  assert.deepEqual(recent.orderBy[0], { closedAt: 'desc' });
+  assert.equal(recent.skip, 5);
+});

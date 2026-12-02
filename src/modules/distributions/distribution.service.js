@@ -20,6 +20,7 @@ export const distributionSelect = {
   packageQuantity: true,
   verificationRequirement: true,
   manualVerificationBasis: true,
+  closedAt: true,
   createdAt: true,
   updatedAt: true,
   program: {

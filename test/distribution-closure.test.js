@@ -47,6 +47,9 @@ test('closure reconciles physical and simulated branches, preserves evidence, an
     const result = await invoke();
     assert.equal(result.status, 200);
     assert.equal(result.body.data.distribution.status, 'CLOSED');
+    const closedAt = result.body.data.distribution.closedAt;
+    assert.ok(closedAt instanceof Date);
+    assert.equal(state.audits[0].createdAt, closedAt);
     assert.deepEqual(state.claim, before);
     assert.deepEqual(state.transactions, [{ isolationLevel: 'Serializable' }]);
     assert.equal(state.audits.length, 1);
@@ -57,7 +60,7 @@ test('closure reconciles physical and simulated branches, preserves evidence, an
     assert.ok(state.writes[1].where.slot.slotEnd.lte instanceof Date);
     assert.equal(state.writes[3].where.qrStatus, 'ACTIVE');
     assert.equal(state.writes[3].data.qrStatus, 'REVOKED');
-    await invoke();
+    assert.equal((await invoke()).body.data.distribution.closedAt, closedAt);
     assert.equal(state.audits.length, 1);
     assert.equal(state.writes.length, 4);
   }

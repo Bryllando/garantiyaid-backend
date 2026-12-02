@@ -106,8 +106,9 @@ export const distributionListQuerySchema = z.object({
   barangayId: z.uuid().optional(),
   status: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
-    z.enum(DISTRIBUTION_STATUSES).optional(),
+    z.enum([...DISTRIBUTION_STATUSES, "RECENTLY_CLOSED"]).optional(),
   ),
+  currentOnly: z.enum(["true", "false"]).optional(),
   excludeCancelled: z.enum(["true", "false"]).optional(),
   dateFrom: optionalDateOnly,
   dateTo: optionalDateOnly,
