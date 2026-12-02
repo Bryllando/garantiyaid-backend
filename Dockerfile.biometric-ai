@@ -2,3 +2,6 @@ FROM serengil/deepface@sha256:58d96a2ff61b37daf8895e2dc2d9377a25bb1b6b780867e19c
 
 RUN python -m pip install --no-cache-dir torch==1.13.1 typing-extensions==4.5.0 --index-url https://download.pytorch.org/whl/cpu \
     && sed -i '/^if TYPE_CHECKING:/,/^        pass$/c\from torch.nn import Module' /app/deepface/models/spoofing/FasNetBackbone.py
+
+# Populate the model cache before serving the first beneficiary request.
+RUN TF_NUM_INTRAOP_THREADS=2 TF_NUM_INTEROP_THREADS=2 OMP_NUM_THREADS=2 python -c "from deepface import DeepFace; DeepFace.build_model('ArcFace'); DeepFace.build_model('Fasnet', task='spoofing')"

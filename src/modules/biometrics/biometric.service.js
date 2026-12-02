@@ -369,15 +369,17 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   form.append("anti_spoofing", String(requireLiveFace));
   form.append("max_faces", "2");
   try {
+    const signal = AbortSignal.timeout(env.biometricRequestTimeoutMs);
     const response = await fetch(`${env.biometricServiceUrl.replace(/\/$/, "")}/represent`, {
       method: "POST",
       headers: env.biometricServiceApiKey
         ? { authorization: `Bearer ${env.biometricServiceApiKey}` }
         : {},
       body: form,
-      signal: AbortSignal.timeout(env.biometricRequestTimeoutMs),
+      signal,
     });
     const body = await response.json().catch(() => null);
+    signal.throwIfAborted();
     if (!response.ok) {
       const processorMessage = String(body?.error ?? body?.detail ?? "");
       if ([401, 403].includes(response.status)) {
@@ -397,7 +399,8 @@ async function remoteRepresentation(file, requireLiveFace = true) {
     if (error instanceof AppError) throw error;
     throw new AppError(503, "BIOMETRIC_SERVICE_UNAVAILABLE", error.name === "TimeoutError"
       ? "The face service took too long to respond. Wait a moment, then retry with the captured photo."
-      : "The face service is unavailable. Ask the System Administrator to check the biometric service, then retry.");
+      : "The face service is unavailable. Ask the System Administrator to check the biometric service, then retry.",
+    error.name === "TimeoutError" ? { reason: "PROCESSOR_TIMEOUT" } : undefined);
   }
 }
 
@@ -405,7 +408,13 @@ export async function matchIdentityPortrait(document, selfie) {
   if (env.biometricProcessorMode !== "REMOTE") {
     throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable. Contact staff or try again later.");
   }
-  const reference = await remoteRepresentation({ ...document, detectedType: assertValidBiometricCapture(document) }, false);
+  let reference;
+  try {
+    reference = await remoteRepresentation({ ...document, detectedType: assertValidBiometricCapture(document) }, false);
+  } catch (error) {
+    if (!(error instanceof AppError) || error.statusCode >= 500) throw error;
+    throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
+  }
   if (!reference) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
   try {
     const result = await processBiometricVerification(selfie, reference);

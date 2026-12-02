@@ -342,7 +342,8 @@ test("remote processor returns clear spoof and outage outcomes", async () => {
     globalThis.fetch = async () => { throw new DOMException("Model warm-up exceeded the request timeout", "TimeoutError") };
     await assert.rejects(
       processBiometricEnrollment(jpegCapture("cold-start")),
-      (error) => error.code === "BIOMETRIC_SERVICE_UNAVAILABLE" && /took too long/.test(error.message),
+      (error) => error.code === "BIOMETRIC_SERVICE_UNAVAILABLE" && /took too long/.test(error.message)
+        && error.details?.reason === "PROCESSOR_TIMEOUT",
     );
     for (const status of [401, 403, 429]) {
       globalThis.fetch = async () => Response.json({ error: "Processor request rejected" }, { status });

@@ -46,7 +46,7 @@ export const intakeDetailsSelect = {
 export function intakeToResponse(intake, forStaff = false) {
   const { files, faceCheck, selfieExpiresAt, ...details } = intake;
   return { ...details, files: files.map(({ fileId, documentType, documentName, originalFileName, mimeType, isPhotoId }) => ({ fileId, documentType, documentName, originalFileName, mimeType, isPhotoId })),
-    faceCheck: faceCheck && { result: faceCheck.result, source: faceCheck.source, ...(forStaff ? { beneficiaryId: faceCheck.beneficiaryId } : {}) },
+    faceCheck: faceCheck && { result: faceCheck.result, source: faceCheck.source, ...(forStaff ? { beneficiaryId: faceCheck.beneficiaryId, failureReason: faceCheck.failureReason } : {}) },
     selfieExpiresAt: forStaff && selfieExpiresAt && selfieExpiresAt > new Date() ? selfieExpiresAt : null };
 }
 
@@ -192,7 +192,7 @@ export async function compareIntakeFace(intakeId, staff, input) {
   }
   const profile = await trustedProfile(prisma, beneficiaryId);
   const selfie = readIntakeSelfie(intake);
-  let result, portrait, embedding;
+  let result, failureReason, portrait, embedding;
   try {
     if (profile) {
       embedding = decryptBiometricTemplate(profile.faceEmbedding, beneficiaryId, profile.consentId);
@@ -200,18 +200,23 @@ export async function compareIntakeFace(intakeId, staff, input) {
       result = !comparison.simulated && comparison.livenessPassed && comparison.matchPassed ? "MATCHED" : "MISMATCH";
     } else {
       const identity = intake.files.find(file => file.isPhotoId);
+      if (!identity) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "A photo ID is required for the face check.");
       portrait = await readFile(resolveBeneficiaryDocumentPath(identity.filePath));
       result = await matchIdentityPortrait({ buffer: portrait }, selfie) ? "MATCHED" : "MISMATCH";
     }
   } catch (error) {
     if (!(error instanceof AppError) && error.code !== "ENOENT") throw error;
     result = "UNAVAILABLE";
+    if (error.code === "ID_PORTRAIT_UNREADABLE" || error.code === "ENOENT") failureReason = "PHOTO_ID_UNREADABLE";
+    else if (error.details?.reason === "PROCESSOR_TIMEOUT") failureReason = "PROCESSOR_TIMEOUT";
+    else failureReason = error.statusCode < 500 ? "SELFIE_UNREADABLE" : "PROCESSOR_UNAVAILABLE";
   } finally { selfie.buffer.fill(0); portrait?.fill(0); embedding?.fill(0); }
-  const faceCheck = { result, source: profile ? "EXISTING_FACE" : "PHOTO_ID", beneficiaryId: beneficiaryId ?? null, reference: referenceHash(profile) };
+  const faceCheck = { result, source: profile ? "EXISTING_FACE" : "PHOTO_ID", beneficiaryId: beneficiaryId ?? null, reference: referenceHash(profile),
+    ...(failureReason ? { failureReason } : {}) };
   const updated = await prisma.mobileIntake.updateMany({ where: { intakeId, ...intakeStaffScope(staff), status: "SUBMITTED", revision: expected },
     data: { faceCheck, revision: { increment: 1 } } });
   if (updated.count !== 1) throw conflict();
-  return { result, source: faceCheck.source, beneficiaryId: faceCheck.beneficiaryId, revision: expected + 1 };
+  return { result, source: faceCheck.source, beneficiaryId: faceCheck.beneficiaryId, failureReason, revision: expected + 1 };
 }
 
 export async function assertIntakeMatch(database, intake, beneficiaryId) {
