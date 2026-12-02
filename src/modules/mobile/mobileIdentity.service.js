@@ -4,6 +4,7 @@ import { AppError } from "../../utils/AppError.js";
 import { compareIdentityPortrait } from "../biometrics/biometric.service.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { lockMobileSession } from "./mobile.service.js";
+import { notifyBeneficiaries } from "./mobileUpdates.service.js";
 import { publishBeneficiaryEvent } from "../../realtime/socket.js";
 
 // The beneficiary's active biometric consent, whether they agreed in the app or a facilitator recorded it in person.
@@ -99,6 +100,11 @@ export async function decideIdentity(accountId, userId, { decision, revision, no
       details: { beneficiaryId, decision, note, documentId: identityDocumentId, consentId: identityConsentId, revision } } });
     return { beneficiaryId, identityStatus };
   }, { isolationLevel: "Serializable" });
+  await notifyBeneficiaries([{
+    beneficiaryId: result.beneficiaryId,
+    type: result.identityStatus === "APPROVED" ? "IDENTITY_APPROVED" : "IDENTITY_RETURNED",
+    key: `identity:${accountId}:${revision}`,
+  }]);
   publishBeneficiaryEvent(result.beneficiaryId, { type: "MOBILE_ACCOUNT_UPDATED" });
   return { identityStatus: result.identityStatus };
 }

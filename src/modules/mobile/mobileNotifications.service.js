@@ -3,6 +3,12 @@ import { AppError } from "../../utils/AppError.js";
 export const BENEFICIARY_REMOVED_NOTICE = "BENEFICIARY_ACCESS_REMOVED";
 const events = {
   [BENEFICIARY_REMOVED_NOTICE]: ["account", "Beneficiary access removed", "Gitangtang ang access sa benepisyaryo"],
+  IDENTITY_APPROVED: ["account", "Identity approved", "Naaprubahan ang imong identidad",
+    "The Admin approved your identity. You can open your QR claim pass when you have a QR claiming schedule.",
+    "Gi-aprubahan sa Admin ang imong identidad. Maablihan nimo ang QR claim pass kung naa kay iskedyul sa pag-claim gamit ang QR."],
+  IDENTITY_RETURNED: ["account", "Identity check returned", "Gibalik ang pagsusi sa imong identidad",
+    "The Admin returned your identity check. Open Verify your identity to see the reason and whether you need a new photo ID or selfie.",
+    "Gibalik sa Admin ang pagsusi sa imong identidad. Ablihi ang Verify your identity aron makita ang rason ug kung kinahanglan ba og bag-ong photo ID o selfie."],
   ENROLLMENT_FOR_VALIDATION: ["account", "Enrollment under review", "Gisusi ang enrollment", "Staff are reviewing your enrollment. Open Enrollment status for details.", "Gisusi sa staff ang imong enrollment. Ablihi ang Kahimtang sa enrollment alang sa detalye."],
   ENROLLMENT_NEEDS_CORRECTION: ["account", "Enrollment needs correction", "Kinahanglang tul-iron ang enrollment", "Staff requested a correction. Open Enrollment status and Enrollment documents for details.", "Naghangyo ang staff og pagtul-id. Ablihi ang Kahimtang sa enrollment ug Mga dokumento sa enrollment."],
   ENROLLMENT_APPROVED: ["account", "Enrollment approved", "Naaprubahan ang enrollment", "Your enrollment was approved. Staff will assign a claiming schedule separately.", "Naaprubahan ang imong enrollment. Ang staff maoy mo-assign sa iskedyul sa pag-claim."],
