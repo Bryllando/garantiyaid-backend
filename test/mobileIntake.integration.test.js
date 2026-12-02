@@ -30,7 +30,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   });
   db.searchParams.set("schema", schema);
   db.searchParams.set("options", `-c search_path=${schema}`);
-  Object.assign(process.env, { DATABASE_URL: db.href, NODE_ENV: "test", UPLOAD_ROOT: uploadRoot,
+  Object.assign(process.env, { DATABASE_URL: db.href, NODE_ENV: "test", UPLOAD_ROOT: uploadRoot, AUTH_RATE_LIMIT_PER_15_MINUTES: "100",
     DEV_QUICK_LOGIN_ENABLED: "false", FIELD_ENCRYPTION_KEY: "01".repeat(32), MOBILE_AUTH_MODE: "DEVELOPMENT", MOBILE_AUTH_SECRET: "fixture secret used only by this mobile intake test" });
   const migration = spawnSync(process.execPath, ["node_modules/prisma/build/index.js", "migrate", "deploy"], { encoding: "utf8", timeout: 60_000 });
   assert.equal(migration.status, 0, migration.stderr);
@@ -408,4 +408,48 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request(programPath, admin.token)).data.program.acceptingApplications, false);
   assert.equal((await request(`${programPath}/intake`, dswd.token, resume, "PATCH")).status, 200);
   assert.equal((await mobileCatalog()).find(item => item.id === budgetProgramId)?.acceptingApplications, true);
+
+  await t.test("Admin moves the existing record to the verified number and revokes the old login", async () => {
+    const password = { newPassword: "FixtureOnly2026" };
+    assert.equal((await request(`${base}/password`, mobile, password, "PUT")).status, 200);
+    const replacementNumber = "+639170000003";
+    const replacementRegistration = await request("/mobile/auth/register", null, { ...person, contactNumber: replacementNumber, sex: "female" });
+    const newSession = await request("/mobile/auth/otp/verify", null, { contactNumber: replacementNumber, purpose: "register", code: replacementRegistration.data.developmentOtp });
+    assert.equal(newSession.status, 200, JSON.stringify(newSession.error));
+    const newMobile = newSession.data.accessToken;
+    assert.equal((await request(`${base}/password`, newMobile, password, "PUT")).status, 200);
+    const registrationForm = new FormData();
+    registrationForm.append("submission", JSON.stringify({ kind: "REGISTRATION", details: person, documents: [{ documentType: "VALID_ID" }],
+      photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true }));
+    registrationForm.append("documents", image, "replacement-number-photo-id.jpg");
+    registrationForm.append("selfie", image, "replacement-number-selfie.jpg");
+    const newIntake = await request("/mobile/intakes", newMobile, registrationForm);
+    assert.equal(newIntake.status, 200, JSON.stringify(newIntake.error));
+    const recoveryIntake = newIntake.data.intake;
+    const recoveryPath = `/mobile-account-requests/${recoveryIntake.intakeId}`;
+    const recoveryRequest = (await request(recoveryPath, admin.token)).data.account;
+    const transfer = { decision: "TRANSFER", beneficiaryId, confirmedIdentity: true, revision: recoveryRequest.revision,
+      intakeRevision: recoveryIntake.revision, note: "Lost the old SIM. Staff verified the original ID and the new login." };
+    assert.equal((await request(`${recoveryPath}/decision`, facilitator.token, transfer)).error?.code, "MOBILE_TRANSFER_FORBIDDEN");
+    assert.equal((await request(`${recoveryPath}/decision`, admin.token, transfer)).error?.code, "INTAKE_FACE_REVIEW_REQUIRED");
+    const matched = await request(`/mobile-account-requests/intakes/${recoveryIntake.intakeId}/face-check`, admin.token, { revision: recoveryIntake.revision, beneficiaryId });
+    assert.equal(matched.data?.result, "MATCHED", JSON.stringify(matched.error ?? matched.data));
+    const priorRecordCounts = await Promise.all([prisma.enrollment.count({ where: { beneficiaryId } }), prisma.beneficiaryDocument.count({ where: { beneficiaryId } })]);
+    const transferResponses = await Promise.all([1, 2].map(() => request(`${recoveryPath}/decision`, admin.token, { ...transfer, intakeRevision: matched.data.revision })));
+    assert.deepEqual(transferResponses.map(result => result.status).sort(), [200, 409], JSON.stringify(transferResponses.map(result => result.error)));
+    assert.equal((await request(base, newMobile)).data.id, beneficiaryId);
+    assert.equal((await request(base, newMobile)).data.identityStatus, "APPROVED");
+    assert.equal((await request(base, mobile)).status, 401);
+    const relogin = number => request("/mobile/auth/password/login", null, { contactNumber: number, password: password.newPassword });
+    const [oldNumberLogin, newNumberLogin] = await Promise.all([relogin(contactNumber), relogin(replacementNumber)]);
+    assert.equal(newNumberLogin.data?.beneficiary.id, beneficiaryId, JSON.stringify(newNumberLogin.error));
+    const oldNumberToken = oldNumberLogin.data?.accessToken;
+    const oldProfile = await request(base, oldNumberToken);
+    assert.equal(oldProfile.data?.linkStatus, "REJECTED");
+    assert.match(oldProfile.data.linkNote, /another mobile number/);
+    assert.equal((await request(`${base}/documents`, oldNumberToken)).error?.code, "LINK_REQUIRED");
+    assert.equal((await request("/mobile/intakes", oldNumberToken)).data.intakes.length, 0);
+    assert.deepEqual(await Promise.all([prisma.enrollment.count({ where: { beneficiaryId } }), prisma.beneficiaryDocument.count({ where: { beneficiaryId } })]), priorRecordCounts);
+    assert.equal(await prisma.auditLog.count({ where: { recordId: waiting.accountId, action: "MOBILE_ACCOUNT_TRANSFERRED", userId: admin.user.userId } }), 1);
+  });
 });

@@ -197,8 +197,8 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
       await tx.notification.createMany({ data: [pickupNotice({
         beneficiaryId: claim.beneficiaryId, distributionId, scheduleId: claim.scheduleId,
         initiatedById: req.auth.userId, type: cash ? "CASH_PICKUP_COMPLETED" : "ASSISTANCE_RELEASED",
-        key: claimId, now, message: `${amount} handed over for ${currentDistribution.title}. Receipt ${receipt.receiptNo}.`,
-        messageBs: `Nadawat ang ${amount} para sa ${currentDistribution.title}. Resibo ${receipt.receiptNo}.`,
+        key: claimId, now, message: `${amount} handed over for ${claim.distribution.title}. Receipt ${receipt.receiptNo}.`,
+        messageBs: `Nadawat ang ${amount} para sa ${claim.distribution.title}. Resibo ${receipt.receiptNo}.`,
       })], skipDuplicates: true });
       const responseBody = releaseResponse(releasedClaim, receipt);
       await saveIdempotencyRecord({

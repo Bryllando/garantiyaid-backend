@@ -10,6 +10,7 @@ import {
   publishWalletReversalResult,
 } from "../../realtime/publishers.js";
 import { idempotencyKeySchema } from "../distributions/distributionAllocation.schemas.js";
+import { pickupNotice } from "../notifications/pickupNotices.service.js";
 import {
   assertWalletCreateAllowed,
   assertWalletManageAllowed,
@@ -447,6 +448,15 @@ async function postClaimCredit(tx, req, distributionId, claimId, description, au
       },
     },
   });
+
+  if (cashPickup) {
+    await tx.notification.createMany({ data: [pickupNotice({
+      beneficiaryId: claim.beneficiaryId, distributionId, scheduleId: claim.scheduleId, initiatedById: authorizedById,
+      type: "CASH_PICKUP_CREDITED", key: claimId, now,
+      message: `₱${amount.toFixed(2)} is ready for cash pickup at ${currentDistribution.title}.`,
+      messageBs: `Andam na ang ₱${amount.toFixed(2)} para sa cash pickup sa ${currentDistribution.title}.`,
+    })], skipDuplicates: true });
+  }
 
   const responseBody = jsonSafe({
     success: true,

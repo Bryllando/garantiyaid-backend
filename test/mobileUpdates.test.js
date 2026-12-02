@@ -54,8 +54,12 @@ test("beneficiaries get only their own updates on the mobile namespace, never st
     assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "STAFF_SECRET" }), false);
     assert.equal(publishBeneficiaryEvent(null, { type: "CLAIM_VERIFIED" }), false);
     assert.equal(publishBeneficiaryEvent(beneficiaryA, { type: "CLAIM_VERIFIED", claimId: "c1", distributionId: "d1" }), true);
+    const pickupTypes = ["CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED"];
+    for (const type of pickupTypes) {
+      assert.equal(publishBeneficiaryEvent(beneficiaryA, { type, distributionId: "d1" }), true, type);
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(received.a.length, 1);
+    assert.deepEqual(received.a.map(({ payload }) => payload.data.type), ["CLAIM_VERIFIED", ...pickupTypes]);
     assert.deepEqual(received.a[0].event, "beneficiary.updated");
     assert.deepEqual(received.a[0].payload.data, { type: "CLAIM_VERIFIED", notificationId: null, claimId: "c1", distributionId: "d1", scheduleId: null });
     assert.deepEqual([received.b.length, received.pending.length], [0, 0]);

@@ -81,7 +81,7 @@ export async function announceStoredPickupNotices(updates, database = prisma) {
     const byKey = new Map(updates.map(update => [pickupNoticeKey(update.type, update.key), update]));
     const notices = await database.notification.findMany({
       where: { deduplicationKey: { in: [...byKey.keys()] }, channel: "IN_APP" },
-      select: { notificationId: true, beneficiaryId: true, deduplicationKey: true },
+      select: { notificationId: true, beneficiaryId: true, scheduleId: true, deduplicationKey: true },
     });
     try {
       await queueMobilePushDeliveries(database, notices);
@@ -89,8 +89,8 @@ export async function announceStoredPickupNotices(updates, database = prisma) {
       warn("MOBILE_PUSH_QUEUE_FAILED", error);
     }
     for (const notice of notices) {
-      const { type, claimId, distributionId, scheduleId } = byKey.get(notice.deduplicationKey);
-      publishBeneficiaryEvent(notice.beneficiaryId, { type, claimId, distributionId, scheduleId, notificationId: notice.notificationId });
+      const { type, claimId, distributionId } = byKey.get(notice.deduplicationKey);
+      publishBeneficiaryEvent(notice.beneficiaryId, { type, claimId, distributionId, scheduleId: notice.scheduleId, notificationId: notice.notificationId });
     }
     return notices.length;
   } catch (error) {

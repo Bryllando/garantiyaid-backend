@@ -4,15 +4,19 @@ import { announceStoredPickupNotices, notifyBeneficiaries, notifyScheduleChange 
 
 // A completed identity check tells the beneficiary once, however staff did it (QR, face, signature or a manual
 // review). At a wallet-paid event the check can also post the simulated credit; the beneficiary then hears that.
-function claimVerifiedNotices(distributionId, result, beneficiaryId) {
+function publishClaimVerifiedNotices(distributionId, result, beneficiaryId) {
   const data = result.responseBody?.data;
   const claim = data?.claim;
-  if (!claim?.claimId) return [];
+  if (!claim?.claimId) return;
   const notice = { beneficiaryId: beneficiaryId ?? claim.beneficiaryId, claimId: claim.claimId, distributionId, scheduleId: claim.scheduleId ?? null };
   const types = [];
   if (data.verificationComplete || claim.claimStatus === "VERIFIED" || data.walletTransactionCreated) types.push("CLAIM_VERIFIED");
-  if (data.walletTransactionCreated) types.push(claim.claimStatus === "VERIFIED" ? "CASH_PICKUP_CREDITED" : "BENEFIT_CREDITED_SIMULATED");
-  return types.map(type => ({ ...notice, type, key: type + ":" + claim.claimId }));
+  const cashCredit = data.walletTransactionCreated && claim.claimStatus === "VERIFIED";
+  if (data.walletTransactionCreated && !cashCredit) types.push("BENEFIT_CREDITED_SIMULATED");
+  return Promise.all([
+    notifyBeneficiaries(types.map(type => ({ ...notice, type, key: type + ":" + claim.claimId }))),
+    cashCredit && announceStoredPickupNotices([{ ...notice, type: "CASH_PICKUP_CREDITED", key: claim.claimId }]),
+  ]);
 }
 
 async function publishInboxNotification(notification) {
@@ -169,7 +173,7 @@ export async function publishQrVerificationResult(distributionId, result) {
     distributionId,
     data: { reason: error ? "QR_SCAN_ANOMALY" : "QR_CLAIM_UPDATED", claimId: claim?.claimId ?? error?.details?.claimId },
   }));
-  events.push(notifyBeneficiaries(claimVerifiedNotices(distributionId, result)));
+  events.push(publishClaimVerifiedNotices(distributionId, result));
   await Promise.all(events);
 }
 
@@ -233,7 +237,7 @@ export async function publishBiometricVerificationResult(
     distributionId,
     data: { reason: error ? "BIOMETRIC_ANOMALY" : "BIOMETRIC_CLAIM_UPDATED", claimId: claim?.claimId },
   }));
-  events.push(notifyBeneficiaries(claimVerifiedNotices(distributionId, result, beneficiaryId)));
+  events.push(publishClaimVerifiedNotices(distributionId, result, beneficiaryId));
   await Promise.all(events);
 }
 
@@ -256,7 +260,7 @@ export async function publishClaimSignatureResult(distributionId, result) {
       distributionId,
       data: { reason: claim.verificationMethod === "MANUAL" && !claim.signatureVerified ? "MANUAL_IDENTITY_REVIEW_RECORDED" : "CLAIM_SIGNATURE_COMPLETED", claimId: claim.claimId },
     }),
-    notifyBeneficiaries(claimVerifiedNotices(distributionId, result)),
+    publishClaimVerifiedNotices(distributionId, result),
   ]);
 }
 
@@ -264,7 +268,7 @@ export async function publishWalletCreditResult(distributionId, result) {
   if (result.replayed || !result.responseBody?.data?.transaction) return;
   const transaction = result.responseBody.data.transaction;
   const lifecycle = result.responseBody.data.lifecycle;
-  const noticeType = lifecycle.claimStatus === "VERIFIED" ? "CASH_PICKUP_CREDITED" : "BENEFIT_CREDITED_SIMULATED";
+  const creditNotice = { claimId: lifecycle.claimId, distributionId };
   await Promise.all([
     publishRealtimeEvent("wallet.transaction.completed", {
       distributionId,
@@ -292,8 +296,10 @@ export async function publishWalletCreditResult(distributionId, result) {
       distributionId,
       data: { reason: "SIMULATED_BENEFIT_CREDIT_COMPLETED", claimId: lifecycle.claimId },
     }),
-    notifyBeneficiaries([{ beneficiaryId: transaction.beneficiaryId, type: noticeType,
-      key: noticeType + ":" + lifecycle.claimId, claimId: lifecycle.claimId, distributionId }]),
+    lifecycle.claimStatus === "VERIFIED"
+      ? announceStoredPickupNotices([{ ...creditNotice, type: "CASH_PICKUP_CREDITED", key: lifecycle.claimId }])
+      : notifyBeneficiaries([{ ...creditNotice, beneficiaryId: transaction.beneficiaryId, type: "BENEFIT_CREDITED_SIMULATED",
+        key: "BENEFIT_CREDITED_SIMULATED:" + lifecycle.claimId }]),
   ]);
 }
 

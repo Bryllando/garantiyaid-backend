@@ -251,6 +251,7 @@ export const qrScanLogPublicSelect = {
 export const distributionClaimParentSelect = {
   manualVerificationBasis: true,
   distributionId: true,
+  title: true,
   distributionDate: true,
   endTime: true,
   barangayId: true,

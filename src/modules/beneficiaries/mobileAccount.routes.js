@@ -10,6 +10,7 @@ import { validateBody, validateParams, validateQuery } from "../../middleware/va
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { closeMobileSessionSockets } from "../../realtime/socket.js";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import { authenticateMobile } from "./mobileAccount.auth.js";
 import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.policy.js";
@@ -34,6 +35,7 @@ const decisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("LINK"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000) }).strict(),
   z.object({ decision: z.literal("REGISTER_AND_LINK"), beneficiary: createBeneficiarySchema, confirmedIdentity: z.literal(true), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), verificationMethod: z.literal("IN_PERSON").optional() }).strict(),
   z.object({ decision: z.literal("RECOVERY"), beneficiaryId: z.uuid(), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(500) }).strict(),
+  z.object({ decision: z.literal("TRANSFER"), beneficiaryId: z.uuid(), confirmedIdentity: z.literal(true), revision: z.int().positive(), intakeRevision: z.int().positive(), note: z.string().trim().min(5).max(2000) }).strict(),
   z.object({ decision: z.literal("REJECT"), revision: z.number().int().positive(), intakeRevision, note: z.string().trim().min(5).max(2000), targets: intakeCorrectionSchema.shape.targets }).strict(),
 ]);
 const accountSelect = {
@@ -47,6 +49,8 @@ function staffAccountResponse({ phoneLogin, ...account }) {
   return { ...account, phoneVerified: Boolean(phoneLogin?.verifiedAt), awaitingEvidence: account.status === "PENDING" && Boolean(phoneLogin) && account.intakes.length === 0 };
 }
 const conflict = () => new AppError(409, "MOBILE_LINK_CONFLICT", "This request or beneficiary link has changed. Refresh the requests before continuing.");
+const movedAccountIssuer = "garantiyaid:transferred-login";
+const movedAccountNotice = "This record now opens with another mobile number. Contact the barangay office if this was not you.";
 
 export const mobileAccountRoutes = Router();
 mobileAccountRoutes.use(authenticateMobile);
@@ -126,7 +130,7 @@ staffMobileAccountRoutes.get("/", validateQuery(staffListSchema), asyncHandler(a
   const scope = beneficiaryAccessScope(req.staffUser);
   const where = { status, ...(status === "LINKED" ? {
     beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } }, ...(identity && { identityStatus: identity }),
-  } : scope) };
+  } : scope), ...(status === "REJECTED" && { NOT: { issuer: movedAccountIssuer } }) };
   const [accounts, total] = await Promise.all([
     prisma.mobileBeneficiaryAccount.findMany({ where, select: staffAccountSelect, orderBy: [{ createdAt: "asc" }, { accountId: "asc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.mobileBeneficiaryAccount.count({ where }),
@@ -196,6 +200,42 @@ staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncH
   res.json({ success: true, data: { account: { ...staffAccountResponse(publicAccount), identityEvidence } } });
 }));
 
+async function transferLinkedAccount(tx, { existing, intake, beneficiaryId, scope, userId, note, ipAddress }) {
+  if (!existing.phoneLogin?.verifiedAt || !intake?.files.some(file => file.isPhotoId)) {
+    throw new AppError(409, "MOBILE_TRANSFER_EVIDENCE_REQUIRED", "The new number must be OTP verified and submit a photo ID and live selfie.");
+  }
+  await assertIntakeMatch(tx, intake, beneficiaryId);
+  const target = await tx.mobileBeneficiaryAccount.findFirst({
+    where: { beneficiaryId, status: "LINKED", beneficiary: { is: { ...scope, barangayId: existing.barangayId, status: "ACTIVE" } } },
+    select: { ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } } },
+  });
+  if (!target?.phoneLogin?.verifiedAt) {
+    throw new AppError(409, "MOBILE_TRANSFER_TARGET_NOT_FOUND", "Select an active beneficiary with a verified linked number in this barangay.");
+  }
+  const { phoneLogin: oldPhone, ...account } = target;
+  const now = new Date();
+  // Separate the old login from both the official record and the new number's recovery evidence.
+  const removedLink = await tx.mobileBeneficiaryAccount.create({ data: {
+    issuer: movedAccountIssuer, subject: existing.accountId, status: "REJECTED", reviewNote: movedAccountNotice,
+    firstName: target.firstName, middleName: target.middleName, lastName: target.lastName,
+    birthDate: target.birthDate, barangayId: existing.barangayId, reviewedById: userId, reviewedAt: now,
+  }, select: { accountId: true } });
+  await tx.beneficiaryMobileAccount.update({ where: { accountId: oldPhone.accountId }, data: { linkId: removedLink.accountId } });
+  await tx.beneficiaryMobileAccount.update({ where: { accountId: existing.phoneLogin.accountId }, data: { linkId: target.accountId } });
+  const sessions = await tx.beneficiaryMobileSession.findMany({ where: { accountId: oldPhone.accountId, revokedAt: null }, select: { sessionId: true } });
+  await tx.beneficiaryMobileSession.updateMany({ where: { accountId: oldPhone.accountId, revokedAt: null }, data: { revokedAt: now } });
+  await tx.beneficiaryMobilePushDevice.deleteMany({ where: { accountId: oldPhone.accountId } });
+
+  const changed = await tx.mobileBeneficiaryAccount.updateMany({ where: { accountId: existing.accountId, status: "PENDING", revision: existing.revision },
+    data: { status: "REJECTED", reviewNote: "Account recovery completed. The verified number now opens the existing record.",
+      reviewedById: userId, reviewedAt: now, revision: { increment: 1 } } });
+  if (changed.count !== 1) throw conflict();
+  await finishIntake(tx, intake, "COMPLETED");
+  await tx.auditLog.create({ data: { userId, action: "MOBILE_ACCOUNT_TRANSFERRED", entityAffected: "MOBILE_ACCOUNT", recordId: target.accountId, ipAddress,
+    details: { beneficiaryId, requestId: existing.accountId, intakeId: intake.intakeId, faceCheckSource: intake.faceCheck.source, revokedSessions: sessions.length, note } } });
+  return { account, notifications: [], transferredSessions: sessions };
+}
+
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {
   const { accountId } = req.validatedParams;
   const { decision, revision, note, targets, intakeRevision: evidenceRevision, beneficiary: registration, verificationMethod } = req.validatedBody;
@@ -205,13 +245,16 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
   if (inPerson && req.staffUser.role !== "SYSTEM_ADMIN") {
     throw new AppError(403, "IN_PERSON_REVIEW_FORBIDDEN", "A System Administrator must complete the in-person identity review.");
   }
+  if (decision === "TRANSFER" && req.staffUser.role !== "SYSTEM_ADMIN") {
+    throw new AppError(403, "MOBILE_TRANSFER_FORBIDDEN", "A System Administrator must approve a move to another mobile number.");
+  }
   const scope = beneficiaryAccessScope(req.staffUser);
   const ipAddress = clientIpAddress(req);
   try {
-    const { account, registrationProgram, notifications } = await prisma.$transaction(async tx => {
+    const { account, registrationProgram, notifications, transferredSessions = [] } = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
-        ...accountSelect, phoneLogin: { select: { verifiedAt: true } },
+        ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } },
         intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true } },
       } });
       if (!existing) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
@@ -221,6 +264,9 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
         throw new AppError(409, "MOBILE_REGISTRATION_EVIDENCE_REQUIRED", "The beneficiary must submit their photo ID and live selfie from the mobile app before you can link this request.");
       }
       if (intake && (intake.status !== "SUBMITTED" || intake.revision !== evidenceRevision)) throw conflict();
+      if (decision === "TRANSFER") {
+        return transferLinkedAccount(tx, { existing, intake, beneficiaryId, scope, userId: req.auth.userId, note, ipAddress });
+      }
       if (decision === "RECOVERY") {
         const occupied = await tx.beneficiary.findFirst({ where: { beneficiaryId, ...scope, barangayId: existing.barangayId,
           mobileAccount: { is: { status: "LINKED" } } }, select: { beneficiaryId: true } });
@@ -268,10 +314,11 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
       return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [] };
     }, { isolationLevel: "Serializable" });
+    for (const session of transferredSessions) closeMobileSessionSockets(session.sessionId);
     for (const notice of notifications) publishStaffNotificationCreated(notice);
     res.json({ success: true, data: { account: { ...account, registrationProgram } } });
   } catch (error) {
-    if (error.code === "P2034") throw conflict();
+    if (error.code === "P2034" || (decision === "TRANSFER" && error.code === "P2002")) throw conflict();
     if (registering && error.code === "P2002") throw new AppError(409, "POSSIBLE_DUPLICATE_BENEFICIARY", "The email or PhilSys number may belong to an existing beneficiary. Search the records before continuing.");
     if (error.code === "P2002") throw new AppError(409, "BENEFICIARY_ALREADY_LINKED", "This beneficiary already has a linked mobile account. Do not create another beneficiary; ask the administrator to review account ownership.");
     throw error;
