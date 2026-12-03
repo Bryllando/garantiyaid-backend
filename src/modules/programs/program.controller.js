@@ -4,6 +4,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { philippineDate } from "../../lib/philippine-date.js";
+import { publishBeneficiaryEvent } from "../../realtime/socket.js";
 import { ELIGIBILITY_STATUSES, evaluateEnrollmentEligibility } from "../enrollments/enrollmentEligibility.service.js";
 import { assertRequiredDocuments, enrollmentApplicationDate, openProgramEnrollmentWhere, programAcceptsEnrollment } from "../enrollments/enrollment.service.js";
 import { activeProgramAllocatedAmount, committedProgramAmounts } from "../distributions/distributionAllocation.service.js";
@@ -43,6 +44,23 @@ async function runProgramTransaction(operation) {
       );
     }
     throw error;
+  }
+}
+
+async function publishProgramUpdateIfChanged(program, previous) {
+  if (program.programName === previous.programName && program.programCode === previous.programCode
+    && program.status === previous.status && program.applicationsPaused === previous.applicationsPaused) return;
+
+  try {
+    const enrollments = await prisma.enrollment.findMany({
+      where: { programId: program.programId, status: "APPROVED" },
+      select: { beneficiaryId: true },
+    });
+    for (const { beneficiaryId } of enrollments) {
+      publishBeneficiaryEvent(beneficiaryId, { type: "PROGRAM_UPDATED" });
+    }
+  } catch (error) {
+    console.warn({ event: "PROGRAM_MOBILE_REFRESH_FAILED", programId: program.programId, errorName: error?.name, errorCode: error?.code });
   }
 }
 
@@ -173,13 +191,13 @@ export const updateProgramIntake = asyncHandler(async (req, res) => {
   if (reopen && req.staffUser.role !== "SYSTEM_ADMIN") {
     throw new AppError(403, "PROGRAM_REOPEN_FORBIDDEN", "Only a System Administrator can reopen a cancelled program.");
   }
-  const program = await runProgramTransaction(async (tx) => {
+  const { program, previous } = await runProgramTransaction(async (tx) => {
     const existing = await getProgramOrThrow(programId, req.staffUser, tx);
     const allowedStatuses = reopen ? ["CANCELLED"] : pause ? ["ACTIVE"] : ["ACTIVE", "CLOSED"];
     if (!allowedStatuses.includes(existing.status)) {
       throw new AppError(409, "PROGRAM_INTAKE_UNAVAILABLE", "Check the program status and choose an available action.");
     }
-    if (pause && existing.applicationsPaused) return existing;
+    if (pause && existing.applicationsPaused) return { program: existing, previous: existing };
     const dates = {
       applicationStartDate: applicationStartDate === undefined ? existing.applicationStartDate : applicationStartDate,
       applicationEndDate: applicationEndDate === undefined ? existing.applicationEndDate : applicationEndDate,
@@ -199,7 +217,9 @@ export const updateProgramIntake = asyncHandler(async (req, res) => {
         await assertProgramCriteriaValid(existing.criteria, tx);
       }
       if (existing.status === "ACTIVE" && !existing.applicationsPaused
-        && String(existing.applicationStartDate) === String(dates.applicationStartDate) && String(existing.applicationEndDate) === String(dates.applicationEndDate)) return existing;
+        && String(existing.applicationStartDate) === String(dates.applicationStartDate) && String(existing.applicationEndDate) === String(dates.applicationEndDate)) {
+        return { program: existing, previous: existing };
+      }
     }
     const program = await tx.program.update({ where: { programId },
       data: pause ? { applicationsPaused: true } : { ...dates, status: "ACTIVE", applicationsPaused: false }, select: programSelect });
@@ -209,8 +229,9 @@ export const updateProgramIntake = asyncHandler(async (req, res) => {
         applicationStartDate: program.applicationStartDate?.toISOString() ?? null, applicationEndDate: program.applicationEndDate?.toISOString() ?? null,
         ...(reopen && { reason }) },
     } });
-    return program;
+    return { program, previous: existing };
   });
+  await publishProgramUpdateIfChanged(program, previous);
   res.json({ success: true, data: { program } });
 });
 
@@ -303,7 +324,7 @@ export const getProgramEligibilityPreview = asyncHandler(async (req, res) => {
 });
 
 export const updateProgram = asyncHandler(async (req, res) => {
-  const program = await runProgramTransaction(async (tx) => {
+  const { program, previous } = await runProgramTransaction(async (tx) => {
     const existingProgram = await getProgramOrThrow(
       req.validatedParams.programId,
       req.staffUser,
@@ -330,9 +351,10 @@ export const updateProgram = asyncHandler(async (req, res) => {
       },
     });
 
-    return updatedProgram;
+    return { program: updatedProgram, previous: existingProgram };
   });
 
+  await publishProgramUpdateIfChanged(program, previous);
   res.status(200).json({ success: true, data: { program } });
 });
 
