@@ -34,6 +34,8 @@ test('Other document names persist through create/read/edit and clear when Other
   replace(t, prisma.staffSession, 'findFirst', async () => ({ sessionId: 'synthetic-session' }));
   replace(t, prisma, '$transaction', async callback => callback(db));
   replace(t, prisma.program, 'findFirst', db.program.findFirst);
+  replace(t, prisma.distributionAllocation, 'aggregate', async () => ({ _sum: { amount: null } }));
+  replace(t, prisma.auditLog, 'findMany', async () => []);
 
   const fields = { programName: 'Test assistance', programCode: 'TEST-NAME', programType: 'TEST', requiredDocumentTypes: ['OTHER'], otherRequiredDocumentName: ' Request letter ' };
   const incomplete = await request('', 'POST', fields);
@@ -44,6 +46,7 @@ test('Other document names persist through create/read/edit and clear when Other
   assert.equal(response.status, 201);
   assert.equal((await response.json()).data.program.otherRequiredDocumentName, 'Request letter');
   response = await request(`/${programId}`, 'GET');
+  assert.equal(response.status, 200);
   assert.equal((await response.json()).data.program.otherRequiredDocumentName, 'Request letter');
   response = await request(`/${programId}`, 'PATCH', { description: 'Updated description' });
   assert.equal(response.status, 200);
