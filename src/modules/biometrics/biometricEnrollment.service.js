@@ -1,6 +1,7 @@
 import prisma from "../../lib/prisma.js";
 import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
+import { staffFaceResetAction } from "../mobile/mobileFaceEvidence.service.js";
 import {
   acquireBiometricEnrollmentLock,
   biometricProfileInternalSelect,
@@ -43,7 +44,8 @@ export async function activeBiometricConsentOrThrow(beneficiaryId, consentId, da
 }
 
 // The caller holds the enrollment lock when saving a processed capture.
-export async function recordBiometricEnrollment(tx, { beneficiaryId, consentId, requireExistingProfile = false, actor, ipAddress, processing }) {
+export async function recordBiometricEnrollment(tx, { beneficiaryId, consentId, requireExistingProfile = false, actor, ipAddress, processing,
+  source = actor.userId ? "STAFF" : "MOBILE" }) {
   const audit = actor.userId ? { userId: actor.userId } : { actorType: "BENEFICIARY" };
   const selfEnrolled = !actor.userId;
   const now = new Date();
@@ -120,9 +122,13 @@ export async function recordBiometricEnrollment(tx, { beneficiaryId, consentId, 
         rawCaptureStored: false,
         templateEncrypted: true,
         selfEnrolled,
+        enrollmentSource: source,
       },
     },
   });
+  if (actor.userId && !duplicate && !processing.simulated) {
+    await tx.auditLog.create({ data: { ...audit, action: staffFaceResetAction, entityAffected: "BENEFICIARY", recordId: beneficiaryId, ipAddress } });
+  }
   return { biometricId: profile.biometricId, duplicateCase };
 }
 
@@ -199,7 +205,7 @@ export async function saveBiometricEnrollment({ beneficiaryId, consentId, file, 
         return recordBiometricEnrollment(tx, { beneficiaryId, consentId: consent.consentId, requireExistingProfile, actor, ipAddress, processing });
       }, { isolationLevel: "Serializable" });
     } catch (error) {
-      if (error.code === "P2034") {
+      if (["P2034", "P2002"].includes(error.code)) {
         throw new AppError(
           409,
           "BIOMETRIC_ENROLLMENT_CONCURRENT_CHANGE",

@@ -3,6 +3,7 @@ import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
 import { acquireBiometricEnrollmentLock, biometricProfileStatus, consentEffectiveStatus } from "../biometrics/biometric.service.js";
 import { lockMobileSession } from "./mobile.service.js";
+import { mobileFaceAccess } from "./mobileFaceEvidence.service.js";
 
 const CONSENT_VERSION = "v1.0";
 const consentSelect = { consentId: true, consentVersion: true, consentGiven: true, consentedAt: true,
@@ -20,15 +21,15 @@ async function readStatus(session, database) {
   const [consent, profile] = await Promise.all([
     database.biometricConsent.findFirst({ where: consentWhere(beneficiaryId), select: consentSelect, orderBy: consentOrder }),
     database.biometricData.findFirst({ where: { beneficiaryId, consent: { beneficiaryId } }, select: {
-      biometricId: true, consentId: true, dataStatus: true, insightfaceModel: true, createdAt: true, lastVerifiedAt: true, selfEnrolled: true,
+      biometricId: true, consentId: true, dataStatus: true, insightfaceModel: true, createdAt: true, lastVerifiedAt: true, selfEnrolled: true, livenessPassed: true,
       consent: { select: { consentGiven: true, revokedAt: true, retentionUntil: true } },
     } }),
   ]);
   const active = consent && consentEffectiveStatus(consent) === "ACTIVE";
   const profileStatus = biometricProfileStatus(profile);
+  const { source, reason } = await mobileFaceAccess(session.account, profile, database);
   return { enrollmentMethod: "staff_assisted", processorMode: env.biometricProcessorMode.toLowerCase(), policy: mobileBiometricPolicy(),
-    // The beneficiary may also register their own face from the app once the Admin approved their identity.
-    selfEnrollment: selfEnrollmentAvailability(session.account),
+    selfEnrollment: { available: Boolean(source), reason: reason ?? null },
     consent: consent ? { id: consent.consentId, version: consent.consentVersion,
       status: consentEffectiveStatus(consent).toLowerCase(), consentedAt: consent.consentedAt.toISOString(),
       revokedAt: consent.revokedAt?.toISOString() ?? null, retentionUntil: consent.retentionUntil.toISOString() } : null,
@@ -100,13 +101,4 @@ export function revokeMobileBiometricConsent(session, consentId) {
     await tx.biometricData.updateMany({ where: { beneficiaryId, consentId, dataStatus: { in: ["ACTIVE", "PENDING_DUPLICATE_REVIEW", "DUPLICATE_BLOCKED"] } }, data: { dataStatus: "REVOKED" } });
     await audit(tx, session, consentId, "MOBILE_BIOMETRIC_CONSENT_REVOKED");
   });
-}
-
-/** Whether this beneficiary can register their own face now, and if not, why (shown by the app). */
-export function selfEnrollmentAvailability(account) {
-  if (env.biometricProcessorMode !== "REMOTE") return { available: false, reason: "REAL_FACE_SERVICE_REQUIRED" };
-  if (!account?.beneficiaryId || account.link?.status !== "LINKED") return { available: false, reason: "LINK_REQUIRED" };
-  if (account.link?.beneficiary?.status && account.link.beneficiary.status !== "ACTIVE") return { available: false, reason: "BENEFICIARY_NOT_ACTIVE" };
-  if (account.link.identityStatus !== "APPROVED") return { available: false, reason: "IDENTITY_APPROVAL_REQUIRED" };
-  return { available: true, reason: null };
 }

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
-import { compareIdentityPortrait } from "../biometrics/biometric.service.js";
+import { compareIdentityPortrait, identityMatchError } from "../biometrics/biometric.service.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { lockMobileSession } from "./mobile.service.js";
 import { notifyBeneficiaries } from "./mobileUpdates.service.js";
@@ -52,18 +52,27 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
   if (!consent) throw new AppError(409,"CONSENT_REQUIRED","Review and give consent before taking a selfie.");
   if (!document) throw new AppError(422,"ID_REQUIRED","Choose your current photo ID.");
   let matched = false;
-  let note = "The selfie did not match a live face and the ID portrait. Retake the selfie or contact staff.";
+  let note = null;
+  let reason, band;
   let bytes;
   try {
     if (!["image/jpeg","image/png"].includes(document.mimeType)) throw new AppError(422,"ID_IMAGE_REQUIRED","Upload the portrait side of your ID as a JPEG or PNG.");
     bytes = await readFile(resolveBeneficiaryDocumentPath(document.filePath));
     const result = await compareIdentityPortrait({ buffer: bytes }, selfie);
-    matched = result.livenessPassed && result.matchPassed && !result.simulated;
+    if (!result.livenessPassed || result.simulated) {
+      throw new AppError(422, "BIOMETRIC_LIVENESS_FAILED", "A live face could not be verified. Face the camera yourself and try again.");
+    }
+    if (!result.matchPassed) throw identityMatchError(result.matchScore);
+    matched = true;
   } catch (error) {
-    if (error.code === "ENOENT") note = "The uploaded photo ID is unavailable. Contact staff.";
-    else if (error instanceof AppError) note = error.statusCode >= 500
-      ? "The face service is unavailable. Try again later or contact staff." : error.message;
-    else throw error;
+    if (error.code === "ENOENT") {
+      reason = "ID_PORTRAIT_UNREADABLE";
+      note = "The uploaded photo ID is unavailable. Contact staff.";
+    } else if (error instanceof AppError) {
+      reason = error.code;
+      band = error.details?.band;
+      note = error.statusCode >= 500 ? "The face service is unavailable. Try again later or contact staff." : error.message;
+    } else throw error;
   } finally { bytes?.fill(0); }
   // The account is already linked by staff to an active record, so a live selfie that matches the photo ID
   // verifies the person at once: no second review by the Admin. A selfie that does not match is returned.
@@ -83,13 +92,14 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
         data: { reviewStatus: "ACCEPTED", reviewedAt: new Date(), reviewNotes: "Accepted automatically: the beneficiary's live selfie matched this photo ID." } });
     }
     await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_IDENTITY_COMPARED", entityAffected: "MOBILE_ACCOUNT",
-      recordId: link.accountId, details: { beneficiaryId, identityStatus, documentId, consentId, consentVersion: "id-selfie-v1", ...(matched && { identityAutoApproved: true }) } } });
+      recordId: link.accountId, details: { beneficiaryId, identityStatus, documentId, consentId, consentVersion: "id-selfie-v1",
+        ...(matched ? { identityAutoApproved: true } : { reason, ...(band && { band }) }) } } });
   }, { isolationLevel: "Serializable" });
   if (matched) {
     await notifyBeneficiaries([{ beneficiaryId, type: "IDENTITY_APPROVED", key: `identity:${link.accountId}:selfie:${link.revision}` }]);
     publishBeneficiaryEvent(beneficiaryId, { type: "MOBILE_ACCOUNT_UPDATED" });
   }
-  return { identityStatus, identityNote: matched ? null : note };
+  return { identityStatus, identityNote: note, ...(reason && { reason }), ...(band && { band }) };
 }
 
 export async function decideIdentity(accountId, userId, { decision, revision, note }) {

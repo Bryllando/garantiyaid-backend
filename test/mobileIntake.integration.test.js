@@ -48,6 +48,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   env.biometricServiceUrl = "https://fixture.invalid";
   const embedding = [1, ...Array(511).fill(0)];
   let captureEmbedding = embedding;
+  let portraitEmbedding, unreadablePortrait = false, liveCapture = true;
   const antiSpoofChecks = [];
   const transport = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -55,9 +56,11 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const antiSpoofing = options.body.get("anti_spoofing");
     antiSpoofChecks.push(antiSpoofing);
     assert.equal(options.body.get("max_faces"), antiSpoofing === null ? "1" : "2");
-    const primary = { embedding: captureEmbedding, facial_area: { w: 90, h: 120 }, is_real: true };
+    assert.equal(options.body.get("detector_backend"), antiSpoofing === null ? "retinaface" : "opencv");
+    const primary = { embedding: antiSpoofing === null ? portraitEmbedding ?? captureEmbedding : captureEmbedding,
+      facial_area: { w: 90, h: 120 }, is_real: antiSpoofing === null || liveCapture };
     const ghost = { embedding: [0, 1, ...Array(510).fill(0)], facial_area: { w: 20, h: 25 } };
-    return Response.json({ results: antiSpoofing === null ? [ghost, primary] : [primary] });
+    return Response.json({ results: antiSpoofing === null ? (unreadablePortrait ? [] : [ghost, primary]) : [primary] });
   });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -436,12 +439,16 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     assert.equal((await request(`${capturedPath}/reminder`, facilitator.token, {})).error.code, "FACE_SETUP_ALREADY_SUBMITTED");
     const missing = (await request(missingPath, facilitator.token)).data;
     assert.equal(missing.pickupProfile.status, "NOT_ENROLLED");
-    assert.equal(missing.canRequestSetup, true);
+    assert.equal(missing.setupReason, "STAFF_ENROLLMENT_REQUIRED");
+    assert.equal(missing.canRequestSetup, false);
     assert.equal((await request(`${missingPath}/reminder`, outsider.token, {})).status, 404);
+    assert.equal((await request(`${missingPath}/reminder`, facilitator.token, {})).error.code, "STAFF_ENROLLMENT_REQUIRED");
+    await prisma.mobileBeneficiaryAccount.update({ where: { accountId: created.accountId }, data: { identityStatus: "REQUIRED" } });
     assert.deepEqual((await request(`${missingPath}/reminder`, facilitator.token, {})).data, { sent: true });
     assert.deepEqual((await request(`${missingPath}/reminder`, facilitator.token, {})).data, { sent: false });
     const inbox = (await request("/mobile/beneficiaries/me/notifications", accessToken)).data;
     assert.equal(inbox.filter(notice => notice.notificationType === "face_setup").length, 1);
+    await prisma.mobileBeneficiaryAccount.update({ where: { accountId: created.accountId }, data: { identityStatus: "APPROVED" } });
   });
   assert.equal((await request(beneficiaryPath, admin.token)).data.beneficiary.registrationProgram.application.status, "MISSING_REQUIRED_DOCUMENTS");
   assert.equal((await request(applicationPath, accessToken, { programId })).status, 200);
@@ -469,6 +476,11 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const mobileIdentityPath = "/mobile/beneficiaries/me/identity";
   const pushToken = "ExpoPushToken[fixture-identity-device]";
   assert.equal((await request("/mobile/beneficiaries/me/push-device", accessToken, { token: pushToken, platform: "android", language: "bs" }, "PUT")).status, 200);
+  unreadablePortrait = true;
+  const unreadableIdentity = await request(mobileIdentityPath, accessToken, identityCapture);
+  unreadablePortrait = false;
+  assert.equal(unreadableIdentity.data?.identityStatus, "CORRECTION");
+  assert.equal(unreadableIdentity.data?.reason, "ID_PORTRAIT_UNREADABLE");
   // A live selfie that matches the photo ID verifies a linked account at once, with no Admin review.
   const identity = await request(mobileIdentityPath, accessToken, identityCapture);
   assert.equal(identity.data?.identityStatus, "APPROVED", JSON.stringify(identity.error ?? identity.data));
@@ -589,7 +601,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
           assert.equal(consent, null);
           continue;
         }
-        assert.equal(web.source, "MOBILE");
+        assert.equal(web.source, "REGISTRATION");
         assert.equal(phoneProfile.selfEnrolled, true);
         const staffStatus = (await request("/beneficiaries/" + id + "/biometrics/status", facilitator.token)).data.biometricProfile;
         assert.equal(staffStatus.biometricId, phoneProfile.id);
@@ -626,6 +638,82 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const again = await approveLinkedIdentities({ apply: true });
     assert.equal([...again.approved, ...again.skipped].some(item => item.accountId === matchedLink.accountId), false);
   }
+  await t.test("mobile face enrollment separates ID matching from pickup verification and exposes the retry lock to scoped staff", async () => {
+    const bios = "/mobile/beneficiaries/me/biometrics";
+    const staffBios = `/beneficiaries/${matchedId}/biometrics`;
+    const getReview = async () => (await request(staffBios + "/mobile-face", facilitator.token)).data;
+    const consent = await prisma.biometricConsent.create({ data: {
+      beneficiaryId: matchedId, recordedByBeneficiaryId: matchedId, consentVersion: "v1.0", consentGiven: true,
+      consentedAt: new Date(), retentionUntil: new Date(Date.now() + 3_600_000),
+    } });
+    const capture = (consentId = consent.consentId) => {
+      const form = new FormData();
+      form.append("consentId", consentId);
+      form.append("faceCapture", image, "live-face.jpg");
+      return form;
+    };
+    const vector = (similarity, dimension = 8) => Array.from({ length: 512 }, (_, index) =>
+      index === 7 ? similarity : index === dimension ? Math.sqrt(1 - similarity ** 2) : 0);
+    const enroll = () => request(bios + "/enroll", matchedToken, capture());
+    const replace = () => request(bios + "/re-enroll", matchedToken, capture());
+    try {
+      assert.equal((await request(bios, matchedToken)).data.selfEnrollment.available, true);
+      portraitEmbedding = vector(1);
+      captureEmbedding = vector(0);
+      const mismatch = await enroll();
+      assert.equal(mismatch.error?.code, "FACE_ID_MISMATCH");
+      assert.deepEqual(mismatch.error.details, { band: "LOW" });
+      captureEmbedding = vector(0.32);
+      assert.deepEqual((await enroll()).error?.details, { band: "NEAR" });
+      liveCapture = false;
+      assert.equal((await enroll()).error?.code, "BIOMETRIC_LIVENESS_FAILED");
+      liveCapture = true;
+      captureEmbedding = vector(0.4);
+      const checksBefore = antiSpoofChecks.length;
+      const saved = await enroll();
+      assert.equal(saved.status, 201, JSON.stringify(saved.error));
+      assert.deepEqual(antiSpoofChecks.slice(checksBefore), ["true", null]);
+      assert.equal((await getReview()).pickupProfile.source, "MOBILE");
+
+      // The original ID's similarity of .40 passes enrollment, while .40 against an enrolled profile fails.
+      captureEmbedding = vector(1);
+      assert.equal((await replace()).error?.code, "FACE_PROFILE_MISMATCH");
+      assert.equal((await replace()).error?.code, "FACE_PROFILE_MISMATCH");
+      const locked = await getReview();
+      assert.equal(locked.failedAttempts24h, 5);
+      assert.equal(locked.attemptsLocked, true);
+      assert.equal(locked.setupReason, "STAFF_ENROLLMENT_REQUIRED");
+      assert.equal(locked.lastMobileAttempt.result, "FAILED");
+      assert.equal(locked.lastMobileAttempt.reason, "FACE_PROFILE_MISMATCH");
+      assert.equal((await request(staffBios + "/mobile-face", outsider.token)).status, 404);
+      assert.deepEqual((await request(bios, matchedToken)).data.selfEnrollment, { available: false, reason: "STAFF_ENROLLMENT_REQUIRED" });
+      const beforeBlockedAttempt = antiSpoofChecks.length;
+      assert.equal((await replace()).error?.code, "STAFF_ENROLLMENT_REQUIRED");
+      assert.equal(antiSpoofChecks.length, beforeBlockedAttempt);
+
+      captureEmbedding = vector(0, 18);
+      const office = await request(staffBios + "/re-enroll", facilitator.token, capture());
+      assert.equal(office.status, 200, JSON.stringify(office.error));
+      const reset = await getReview();
+      assert.equal(reset.attemptsLocked, false);
+      assert.equal(reset.failedAttempts24h, 5);
+      assert.equal(reset.pickupProfile.source, "STAFF");
+      const savedAgain = await replace();
+      assert.equal(savedAgain.status, 200, JSON.stringify(savedAgain.error));
+
+      unreadablePortrait = true;
+      const unreadable = await request(bios + "/enroll", accessToken, capture(manualConsent.consentId));
+      assert.equal(unreadable.error?.code, "ID_PORTRAIT_UNREADABLE");
+      const unreadableReview = (await request(`${beneficiaryPath}/biometrics/mobile-face`, facilitator.token)).data;
+      assert.equal(unreadableReview.lastMobileAttempt.reason, "ID_PORTRAIT_UNREADABLE");
+      assert.equal(unreadableReview.setupReason, "STAFF_ENROLLMENT_REQUIRED");
+    } finally {
+      captureEmbedding = embedding;
+      portraitEmbedding = undefined;
+      unreadablePortrait = false;
+      liveCapture = true;
+    }
+  });
   const matchedEnrollment = await prisma.enrollment.update({
     where: { beneficiaryId_programId: { beneficiaryId: matchedId, programId } },
     data: { status: "APPROVED", reviewedAt: new Date(), reviewedById: admin.user.userId },

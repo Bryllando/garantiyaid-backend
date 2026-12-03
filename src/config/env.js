@@ -69,6 +69,7 @@ const environmentSchema = z.object({
   BIOMETRIC_SERVICE_API_KEY: z.string().min(32).optional(),
   BIOMETRIC_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(90_000),
   BIOMETRIC_MATCH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.5),
+  BIOMETRIC_ID_MATCH_THRESHOLD: z.coerce.number().min(0.35).max(1).default(0.35),
   BIOMETRIC_LIVENESS_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.8),
   REDIS_URL: z.string().trim().refine(
     (value) => /^rediss?:\/\//i.test(value),
@@ -312,6 +313,7 @@ export const env = {
   biometricServiceApiKey: parsedEnvironment.data.BIOMETRIC_SERVICE_API_KEY,
   biometricRequestTimeoutMs: parsedEnvironment.data.BIOMETRIC_REQUEST_TIMEOUT_MS,
   biometricMatchThreshold: parsedEnvironment.data.BIOMETRIC_MATCH_THRESHOLD,
+  biometricIdMatchThreshold: parsedEnvironment.data.BIOMETRIC_ID_MATCH_THRESHOLD,
   biometricLivenessThreshold: parsedEnvironment.data.BIOMETRIC_LIVENESS_THRESHOLD,
   redisUrl: parsedEnvironment.data.REDIS_URL,
   notificationQueueName: parsedEnvironment.data.NOTIFICATION_QUEUE_NAME,

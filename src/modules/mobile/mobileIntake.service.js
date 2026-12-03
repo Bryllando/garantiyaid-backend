@@ -423,7 +423,7 @@ export async function enrollPickupFaceAtLink(tx, intake, beneficiaryId, ipAddres
         details: { beneficiaryId, source: "MOBILE_REGISTRATION", intakeId: intake.intakeId, rawCaptureStored: false } } });
     }
     const enrollment = await recordBiometricEnrollment(tx, { beneficiaryId, consentId: consent.consentId, processing,
-      actor: { beneficiaryId }, ipAddress });
+      actor: { beneficiaryId }, ipAddress, source: "REGISTRATION" });
     return enrollment.duplicateCase ? "PENDING_DUPLICATE_REVIEW" : "ENROLLED";
   } finally {
     processing?.embedding?.fill(0);

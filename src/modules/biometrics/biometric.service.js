@@ -376,7 +376,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   const form = new FormData();
   form.append("img", new Blob([file.buffer], { type: file.detectedType }), "capture.jpg");
   form.append("model_name", DEEPFACE_MODEL);
-  form.append("detector_backend", "opencv");
+  form.append("detector_backend", requireLiveFace ? "opencv" : "retinaface");
   form.append("enforce_detection", "true");
   form.append("align", "true");
   if (requireLiveFace) form.append("anti_spoofing", "true");
@@ -407,6 +407,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
       }
       throw new AppError(503, "BIOMETRIC_SERVICE_UNAVAILABLE", "The biometric processor rejected or could not process the capture.");
     }
+    if (requireLiveFace && Array.isArray(body?.results) && body.results.some(face => face?.is_real === false)) return null;
     return parseDeepFaceRepresentation(body, { selectLargestPortrait: !requireLiveFace });
   } catch (error) {
     if (error instanceof AppError) throw error;
@@ -417,7 +418,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   }
 }
 
-export async function compareIdentityPortrait(document, selfie, onMatch) {
+async function identityPortraitEmbedding(document) {
   if (env.biometricProcessorMode !== "REMOTE") {
     throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable. Contact staff or try again later.");
   }
@@ -429,9 +430,27 @@ export async function compareIdentityPortrait(document, selfie, onMatch) {
     throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
   }
   if (!reference) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
+  return reference;
+}
+
+export async function compareIdentityPortrait(document, selfie, onMatch) {
+  const reference = await identityPortraitEmbedding(document);
   try {
-    return await processBiometricVerification(selfie, reference, onMatch);
+    return await processBiometricVerification(selfie, reference, onMatch, env.biometricIdMatchThreshold);
   } finally { reference.fill(0); }
+}
+
+export async function matchEnrollmentToIdentityPortrait(document, embedding) {
+  const reference = await identityPortraitEmbedding(document);
+  try {
+    const score = cosineSimilarity(embedding, reference);
+    if (score < env.biometricIdMatchThreshold) throw identityMatchError(score);
+  } finally { reference.fill(0); }
+}
+
+export function identityMatchError(score) {
+  return new AppError(422, "FACE_ID_MISMATCH", "Your face did not match the photo on your approved ID.",
+    { band: score >= env.biometricIdMatchThreshold - 0.05 ? "NEAR" : "LOW" });
 }
 
 export async function processBiometricEnrollment(file) {
@@ -459,12 +478,12 @@ export async function processBiometricEnrollment(file) {
   };
 }
 
-export async function processBiometricVerification(file, referenceEmbedding, onMatch) {
+export async function processBiometricVerification(file, referenceEmbedding, onMatch, threshold = env.biometricMatchThreshold) {
   const processing = await processBiometricEnrollment(file);
   const { embedding, livenessScore, livenessPassed, processor, simulated } = processing;
   try {
     const matchScore = embedding ? validateScore(cosineSimilarity(embedding, referenceEmbedding), "matchScore") : 0;
-    const matchPassed = Boolean(embedding) && matchScore >= env.biometricMatchThreshold;
+    const matchPassed = Boolean(embedding) && matchScore >= threshold;
     if (!simulated && livenessPassed && matchPassed) onMatch?.(processing);
     return {
       livenessScore,
