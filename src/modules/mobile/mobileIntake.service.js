@@ -15,7 +15,7 @@ import { detectAllowedDocumentMimeType } from "../documents/beneficiaryDocument.
 import { beneficiaryDocumentMetadataSchema } from "../documents/beneficiaryDocument.schemas.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
-import { assertMobileBeneficiaryAccess, lockMobileSession } from "./mobile.service.js";
+import { assertMobileBeneficiaryAccess, DELETED_MOBILE_LOGIN_ISSUER, lockMobileSession } from "./mobile.service.js";
 import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
 
 const day = 24 * 60 * 60 * 1000;
@@ -156,9 +156,12 @@ export async function submitMobileIntake(session, raw, uploads) {
 
 export const intakeStaffScope = staff => {
   const scope = beneficiaryAccessScope(staff);
-  return staff.role === "BARANGAY_FACILITATOR" ? {
-    account: { OR: [{ status: { not: "LINKED" }, ...scope }, { status: "LINKED", beneficiary: { is: scope } }] },
-  } : {};
+  return { account: {
+    issuer: { not: DELETED_MOBILE_LOGIN_ISSUER },
+    ...(staff.role === "BARANGAY_FACILITATOR" && {
+      OR: [{ status: { not: "LINKED" }, ...scope }, { status: "LINKED", beneficiary: { is: scope } }],
+    }),
+  } };
 };
 
 export async function getStaffIntake(intakeId, staff, select = intakeDetailsSelect, database = prisma) {

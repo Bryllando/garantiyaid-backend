@@ -12,6 +12,7 @@ import { startStaffImportWorker } from "./workers/staffImport.worker.js";
 import { startMobileSelfieCleanup } from "./modules/mobile/mobileIntake.service.js";
 import { startMobilePushDispatcher } from "./workers/mobilePush.worker.js";
 import {
+  closeNotificationRealtimePublisher,
   closeNotificationRealtimeSubscriber,
   startNotificationRealtimeSubscriber,
 } from "./realtime/notification.relay.js";
@@ -45,6 +46,7 @@ async function closeResources(exitCode) {
     await Promise.all(stopWorkers.map((stop) => stop()));
     await closeNotificationQueue();
     await closeNotificationRealtimeSubscriber();
+    await closeNotificationRealtimePublisher();
     await prisma.$disconnect();
     await readinessPool.end();
     process.exit(exitCode);

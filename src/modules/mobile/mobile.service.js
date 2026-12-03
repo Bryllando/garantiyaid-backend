@@ -7,6 +7,8 @@ import { mobileSmsConfigured, sendMobileOtpSms } from "./mobileSms.service.js";
 const OTP_LIFETIME_MS = 5 * 60_000;
 const RESEND_WAIT_MS = 60_000;
 const SESSION_LIFETIME_MS = 7 * 24 * 60 * 60_000;
+export const DELETED_MOBILE_LOGIN_ISSUER = "garantiyaid:deleted-login";
+const deletedAccount = () => new AppError(401, "MOBILE_ACCOUNT_DELETED", "Your account was removed by your barangay office. You can register again.");
 
 function requireMobileAuth() {
   if (!env.mobileAuthSecret || !["DEVELOPMENT", "SMS"].includes(env.mobileAuthMode)
@@ -75,6 +77,7 @@ async function audit(database, account, action) {
 async function lockedAccount(database, accountId) {
   await database.$queryRaw`SELECT account_id FROM beneficiary_mobile_accounts WHERE account_id = ${accountId}::uuid FOR UPDATE`;
   const account = await database.beneficiaryMobileAccount.findUniqueOrThrow({ where: { accountId }, include: { link: { include: { beneficiary: true } } } });
+  if (account.deletedAt) throw deletedAccount();
   return withBeneficiary(account);
 }
 
@@ -223,6 +226,7 @@ export async function authenticateMobile(authorization) {
     where: { tokenHash: hashMobileSecret(`session:${match[1]}`) },
     include: { account: { include: { link: { include: { beneficiary: true } } } } },
   });
+  if (session?.authMode === env.mobileAuthMode && session.account.deletedAt) throw deletedAccount();
   if (!session || session.authMode !== env.mobileAuthMode || session.revokedAt || session.expiresAt <= new Date() || !session.account.verifiedAt) {
     throw new AppError(401, "SESSION_EXPIRED", "Your beneficiary session has expired or the account is inactive. Sign in again.");
   }

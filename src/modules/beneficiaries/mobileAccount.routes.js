@@ -1,4 +1,5 @@
 import { decideIdentity, identityReviewEvidence } from "../mobile/mobileIdentity.service.js";
+import { randomBytes } from "node:crypto";
 import { publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { Router } from "express";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { closeMobileSessionSockets, publishMobileAccountUpdated } from "../../realtime/socket.js";
+import { publishMobileSessionRevocations } from "../../realtime/notification.relay.js";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import { authenticateMobile } from "./mobileAccount.auth.js";
 import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.policy.js";
@@ -18,6 +20,7 @@ import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBenefic
 import { createBeneficiarySchema } from "./beneficiary.schemas.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
+import { DELETED_MOBILE_LOGIN_ISSUER, lockMobileAccount } from "../mobile/mobile.service.js";
 
 const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
   barangayId: z.uuid(), revision: z.number().int().positive().optional(),
@@ -130,7 +133,7 @@ staffMobileAccountRoutes.get("/", validateQuery(staffListSchema), asyncHandler(a
   const scope = beneficiaryAccessScope(req.staffUser);
   const where = { status, ...(status === "LINKED" ? {
     beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } }, ...(identity && { identityStatus: identity }),
-  } : scope), ...(status === "REJECTED" && { NOT: { issuer: movedAccountIssuer } }) };
+  } : scope), ...(status === "REJECTED" && { issuer: { notIn: [movedAccountIssuer, DELETED_MOBILE_LOGIN_ISSUER] } }) };
   const [accounts, total] = await Promise.all([
     prisma.mobileBeneficiaryAccount.findMany({ where, select: staffAccountSelect, orderBy: [{ createdAt: "asc" }, { accountId: "asc" }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.mobileBeneficiaryAccount.count({ where }),
@@ -193,12 +196,58 @@ staffMobileAccountRoutes.post("/intakes/:intakeId/burial-review", validateParams
 staffMobileAccountRoutes.get("/:accountId", validateParams(paramsSchema), asyncHandler(async (req, res) => {
   const scope = beneficiaryAccessScope(req.staffUser);
   const account = await prisma.mobileBeneficiaryAccount.findFirst({ where: { accountId: req.validatedParams.accountId,
+    issuer: { not: DELETED_MOBILE_LOGIN_ISSUER },
     OR: [{ status: { not: "LINKED" }, ...scope }, { status: "LINKED", beneficiary: { is: { ...scope, status: { not: "ARCHIVED" } } } }] }, select: { ...staffAccountSelect, identityConsentId: true } });
   if (!account) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
   const { identityConsentId, ...publicAccount } = account;
   const identityEvidence = account.status === "LINKED" ? await identityReviewEvidence({ ...publicAccount, identityConsentId }) : null;
   res.json({ success: true, data: { account: { ...staffAccountResponse(publicAccount), identityEvidence } } });
 }));
+
+staffMobileAccountRoutes.post("/:accountId/delete", authorizeRoles("SYSTEM_ADMIN"), validateParams(paramsSchema),
+  validateBody(z.object({ revision: z.int().positive(), reason: z.string().trim().min(5).max(500) }).strict()), asyncHandler(async (req, res) => {
+    const { accountId } = req.validatedParams;
+    const { revision, reason } = req.validatedBody;
+    let sessionIds;
+    try {
+      sessionIds = await prisma.$transaction(async tx => {
+        const request = await tx.mobileBeneficiaryAccount.findUnique({ where: { accountId }, select: {
+          issuer: true, revision: true, beneficiaryId: true, phoneLogin: { select: { accountId: true } },
+        } });
+        if (request?.issuer === DELETED_MOBILE_LOGIN_ISSUER) return [];
+        if (!request?.phoneLogin) throw new AppError(404, "MOBILE_LOGIN_NOT_FOUND", "This request has no mobile phone login to delete.");
+        if (request.revision !== revision) throw conflict();
+        const login = await lockMobileAccount(tx, request.phoneLogin.accountId);
+        if (login.linkId !== accountId) throw conflict();
+
+        const now = new Date();
+        const sessions = await tx.beneficiaryMobileSession.updateManyAndReturn({
+          where: { accountId: login.accountId, revokedAt: null }, data: { revokedAt: now }, select: { sessionId: true },
+        });
+        await tx.beneficiaryMobilePushDevice.deleteMany({ where: { accountId: login.accountId } });
+        await tx.beneficiaryMobileOtp.updateMany({ where: { accountId: login.accountId, consumedAt: null }, data: { consumedAt: now } });
+        await tx.beneficiaryMobileAccount.update({ where: { accountId: login.accountId }, data: {
+          contactNumber: `deleted:${randomBytes(9).toString("base64url")}`, registration: {}, linkId: null,
+          deletedAt: now, verifiedAt: null, passwordHash: null, failedPasswordAttempts: 0, passwordLockedUntil: null,
+        } });
+        await tx.mobileBeneficiaryAccount.update({ where: { accountId }, data: {
+          issuer: DELETED_MOBILE_LOGIN_ISSUER, subject: accountId, status: "REJECTED", beneficiaryId: null,
+          revision: { increment: 1 }, reviewedAt: now, reviewedById: req.auth.userId,
+        } });
+        await tx.auditLog.create({ data: {
+          userId: req.auth.userId, action: "MOBILE_ACCOUNT_DELETED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
+          ipAddress: clientIpAddress(req), details: { beneficiaryId: request.beneficiaryId, reason, revokedSessions: sessions.length },
+        } });
+        return sessions.map(session => session.sessionId);
+      }, { isolationLevel: "Serializable" });
+    } catch (error) {
+      if (error.code === "P2034" || error.code === "MOBILE_ACCOUNT_DELETED") throw conflict();
+      throw error;
+    }
+    for (const sessionId of sessionIds) closeMobileSessionSockets(sessionId);
+    if (sessionIds.length) void publishMobileSessionRevocations(sessionIds);
+    res.json({ success: true, data: { deleted: true } });
+  }));
 
 async function transferLinkedAccount(tx, { existing, intake, beneficiaryId, scope, userId, note, ipAddress }) {
   if (!existing.phoneLogin?.verifiedAt || !intake?.files.some(file => file.isPhotoId)) {
@@ -222,6 +271,7 @@ async function transferLinkedAccount(tx, { existing, intake, beneficiaryId, scop
   }, select: { accountId: true } });
   await tx.beneficiaryMobileAccount.update({ where: { accountId: oldPhone.accountId }, data: { linkId: removedLink.accountId } });
   await tx.beneficiaryMobileAccount.update({ where: { accountId: existing.phoneLogin.accountId }, data: { linkId: target.accountId } });
+  await tx.mobileBeneficiaryAccount.update({ where: { accountId: target.accountId }, data: { revision: { increment: 1 } } });
   const sessions = await tx.beneficiaryMobileSession.findMany({ where: { accountId: oldPhone.accountId, revokedAt: null }, select: { sessionId: true } });
   await tx.beneficiaryMobileSession.updateMany({ where: { accountId: oldPhone.accountId, revokedAt: null }, data: { revokedAt: now } });
   await tx.beneficiaryMobilePushDevice.deleteMany({ where: { accountId: oldPhone.accountId } });
@@ -233,7 +283,7 @@ async function transferLinkedAccount(tx, { existing, intake, beneficiaryId, scop
   await finishIntake(tx, intake, "COMPLETED");
   await tx.auditLog.create({ data: { userId, action: "MOBILE_ACCOUNT_TRANSFERRED", entityAffected: "MOBILE_ACCOUNT", recordId: target.accountId, ipAddress,
     details: { beneficiaryId, requestId: existing.accountId, intakeId: intake.intakeId, faceCheckSource: intake.faceCheck.source, revokedSessions: sessions.length, note } } });
-  return { account, notifications: [], transferredSessions: sessions, mobileLoginId: existing.phoneLogin.accountId };
+  return { account: { ...account, revision: account.revision + 1 }, notifications: [], transferredSessions: sessions, mobileLoginId: existing.phoneLogin.accountId };
 }
 
 staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchema), validateBody(decisionSchema), asyncHandler(async (req, res) => {

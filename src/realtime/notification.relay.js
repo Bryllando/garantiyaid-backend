@@ -5,9 +5,11 @@ import {
   createRedisErrorReporter,
   redisConnectionErrorDetails,
 } from "../lib/redis.js";
-import { publishRealtimeEvent } from "./socket.js";
+import { closeMobileSessionSockets, publishRealtimeEvent } from "./socket.js";
 
 const NOTIFICATION_RELAY_CHANNEL = `${env.notificationQueueName}:realtime`;
+const MOBILE_SESSIONS_REVOKED = "mobile.sessions.revoked";
+const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export const NOTIFICATION_RELAY_HEARTBEAT_MS = 15_000;
 const RELAYED_NOTIFICATION_EVENTS = new Set([
   "notification.sent",
@@ -109,6 +111,11 @@ function parseRelayMessage(message) {
     return null;
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (parsed.eventName === MOBILE_SESSIONS_REVOKED) {
+    const { sessionIds } = parsed;
+    return Array.isArray(sessionIds) && sessionIds.length && sessionIds.every(id => typeof id === "string" && sessionIdPattern.test(id))
+      ? { eventName: MOBILE_SESSIONS_REVOKED, sessionIds } : null;
+  }
   if (!RELAYED_NOTIFICATION_EVENTS.has(parsed.eventName)) return null;
   const data = safeRelayData(parsed.data);
   if (!data) return null;
@@ -123,9 +130,14 @@ function parseRelayMessage(message) {
 export async function deliverNotificationRelayMessage(
   message,
   publish = publishRealtimeEvent,
+  closeSession = closeMobileSessionSockets,
 ) {
   const relay = parseRelayMessage(message);
   if (!relay) return false;
+  if (relay.eventName === MOBILE_SESSIONS_REVOKED) {
+    for (const sessionId of relay.sessionIds) closeSession(sessionId);
+    return true;
+  }
   await Promise.all([
     publish(relay.eventName, {
       distributionId: relay.distributionId,
@@ -139,6 +151,16 @@ export async function deliverNotificationRelayMessage(
     }),
   ]);
   return true;
+}
+
+export async function publishMobileSessionRevocations(sessionIds) {
+  if (env.nodeEnv === "test") return;
+  try {
+    publisherConnection ??= createRedisConnection("garantiyaid-notification-realtime-publisher");
+    await publisherConnection.publish(NOTIFICATION_RELAY_CHANNEL, JSON.stringify({ eventName: MOBILE_SESSIONS_REVOKED, sessionIds }));
+  } catch (error) {
+    console.warn({ event: "MOBILE_SESSION_REVOCATION_RELAY_FAILED", errorName: error.name });
+  }
 }
 
 export async function publishNotificationLifecycleFromWorker(eventName, notification, data = {}) {

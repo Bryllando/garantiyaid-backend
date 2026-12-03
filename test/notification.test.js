@@ -978,6 +978,17 @@ test("API relay rejects unsupported worker events", async () => {
   assert.equal(publishCalls, 0);
 });
 
+test("API replicas disconnect only valid relayed mobile session IDs", async () => {
+  const sessionIds = ["82dcf1e3-7717-4fe0-be1c-57a5589873d1", "b48ed9c7-168f-41df-a0ab-32c2cf30c6c5"];
+  const disconnected = [];
+  const relay = ids => deliverNotificationRelayMessage(JSON.stringify({ eventName: "mobile.sessions.revoked", sessionIds: ids }),
+    () => assert.fail("Mobile session revocations must not publish staff notifications."), id => disconnected.push(id));
+  assert.equal(await relay([...sessionIds, "invalid-room"]), false);
+  assert.deepEqual(disconnected, []);
+  assert.equal(await relay(sessionIds), true);
+  assert.deepEqual(disconnected, sessionIds);
+});
+
 test("Redis retry diagnostics expose the cause, throttle duplicates, and report recovery", () => {
   let timestamp = 1_000;
   const warnings = [];

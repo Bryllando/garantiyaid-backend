@@ -85,11 +85,20 @@ export const getBeneficiary = asyncHandler(async (req, res) => {
     req.staffUser,
   );
 
-  const intake = beneficiary.mobileAccount?.status === "LINKED" ? await prisma.mobileIntake.findFirst({
-    where: { kind: "REGISTRATION", status: "COMPLETED", account: { beneficiaryId: beneficiary.beneficiaryId } },
-    select: { details: true },
-  }) : null;
-  res.status(200).json({ success: true, data: { beneficiary: { ...beneficiary, registrationProgram: intake?.details?.program } } });
+  const linked = beneficiary.mobileAccount?.status === "LINKED";
+  const [intake, mobileAccountDeletion] = await Promise.all([
+    linked ? prisma.mobileIntake.findFirst({
+      where: { kind: "REGISTRATION", status: "COMPLETED", account: { beneficiaryId: beneficiary.beneficiaryId } },
+      select: { details: true },
+    }) : null,
+    linked && req.staffUser.role === "SYSTEM_ADMIN" ? prisma.mobileBeneficiaryAccount.findFirst({
+      where: { beneficiaryId: beneficiary.beneficiaryId, status: "LINKED", phoneLogin: { is: { deletedAt: null } } },
+      select: { accountId: true, revision: true },
+    }) : null,
+  ]);
+  res.status(200).json({ success: true, data: { beneficiary: {
+    ...beneficiary, registrationProgram: intake?.details?.program, ...(mobileAccountDeletion && { mobileAccountDeletion }),
+  } } });
 });
 
 export const updateBeneficiary = asyncHandler(async (req, res) => {
