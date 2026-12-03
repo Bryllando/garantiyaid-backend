@@ -38,7 +38,6 @@ export async function enrollMobileFace(session, { consentId }, selfie, { ipAddre
   }
   if (reenroll && !profile) throw new AppError(404, "BIOMETRIC_PROFILE_NOT_FOUND", "No biometric profile exists to re-enroll.");
   if (!reenroll && profile) throw new AppError(409, "BIOMETRIC_PROFILE_ALREADY_EXISTS", "Use the re-enrollment endpoint to replace an existing profile.");
-  if (reenroll && access.source !== "PICKUP_PROFILE") throw staffEnrollmentRequired();
 
   const consent = await activeBiometricConsentOrThrow(beneficiaryId, consentId);
   await beginMobileFaceAttempt(session, beneficiaryId);
@@ -56,8 +55,9 @@ export async function enrollMobileFace(session, { consentId }, selfie, { ipAddre
           || current.link.identityDocumentId !== link.identityDocumentId) throw reviewChanged();
         if (where) {
           const currentDocument = await portraitSnapshot(tx, where);
+          const currentProfile = await profileSnapshot(tx, beneficiaryId);
           if (currentDocument?.filePath !== document.filePath || currentDocument?.checksum !== document.checksum
-            || (await mobileFaceAccess(current, null, tx)).source !== "PHOTO_ID") throw reviewChanged();
+            || (await mobileFaceAccess(current, currentProfile, tx)).source !== "PHOTO_ID") throw reviewChanged();
         } else {
           const currentProfile = await profileSnapshot(tx, beneficiaryId);
           if (currentProfile?.biometricId !== profile.biometricId || currentProfile.consentId !== consent.consentId

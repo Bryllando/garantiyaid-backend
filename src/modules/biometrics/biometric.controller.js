@@ -3,6 +3,7 @@ import { env } from "../../config/env.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { publishBeneficiaryEvent } from "../../realtime/socket.js";
 import { getBeneficiaryOrThrow } from "../beneficiaries/beneficiary.service.js";
 import { saveBiometricEnrollment } from "./biometricEnrollment.service.js";
 import {
@@ -137,6 +138,7 @@ async function saveEnrollment(req, res, requireExistingProfile) {
   } finally {
     req.file?.buffer?.fill(0);
   }
+  publishBeneficiaryEvent(beneficiary.beneficiaryId, { type: "MOBILE_ACCOUNT_UPDATED" });
   return res.status(requireExistingProfile ? 200 : 201).json({
     success: true,
     data: {

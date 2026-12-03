@@ -69,7 +69,7 @@ export async function mobileFaceAccess(account, profile, database = prisma, atte
   }
   if (attempts.attemptsLocked) return { reason: staffRequired };
   if (liveProfile(profile)) return { source: "PICKUP_PROFILE" };
-  if (profile || attempts.unreadablePortrait || !await hasMatchedId(account, database)) return { reason: staffRequired };
+  if (attempts.unreadablePortrait || !await hasMatchedId(account, database)) return { reason: staffRequired };
   return { source: "PHOTO_ID" };
 }
 

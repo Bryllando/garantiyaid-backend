@@ -267,9 +267,12 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request("/mobile/intakes", mobile)).data.intakes[0].correction.note, "Provide a clearer image.");
   const again = await submit({ kind: "BURIAL", intakeId: burial.data.intake.intakeId, revision: 2, details: burial.data.intake.details, documents: [{ documentType: "OTHER", documentName: "Death certificate" }] });
   assert.equal(again.status, 200, JSON.stringify(again.error));
-  const imported = await request(burialRoute, facilitator.token, { decision: "CREATE", revision: 3, office: { receivingOffice: "Fixture office", receivingAddress: "Synthetic address", sendingOffice: "Fixture office", signatoryName: "Fixture reviewer", signatoryPosition: "Fixture role" } });
+  const mobileDraft = { decision: "CREATE", revision: 3, office: { receivingOffice: "Fixture office", receivingAddress: "Synthetic address", sendingOffice: "Fixture office", signatoryName: "Fixture reviewer", signatoryPosition: "Fixture role" } };
+  assert.equal((await request(burialRoute, outsider.token, mobileDraft)).status, 404);
+  const imported = await request(burialRoute, admin.token, mobileDraft);
   assert.equal(imported.status, 200, JSON.stringify(imported.error));
   const referral = await prisma.burialReferral.findUniqueOrThrow({ where: { referralId: imported.data.referralId } });
+  assert.equal(referral.createdById, admin.user.userId);
   assert.equal(referral.status, "DRAFT");
   assert.equal(referral.beneficiaryId, beneficiaryId);
   assert.equal(referral.attachments.length, 1);
@@ -638,7 +641,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const again = await approveLinkedIdentities({ apply: true });
     assert.equal([...again.approved, ...again.skipped].some(item => item.accountId === matchedLink.accountId), false);
   }
-  await t.test("mobile face enrollment separates ID matching from pickup verification and exposes the retry lock to scoped staff", async () => {
+  await t.test("mobile face enrollment separates ID matching from pickup verification and exposes the retry lock to scoped staff", async faceTest => {
     const bios = "/mobile/beneficiaries/me/biometrics";
     const staffBios = `/beneficiaries/${matchedId}/biometrics`;
     const getReview = async () => (await request(staffBios + "/mobile-face", facilitator.token)).data;
@@ -692,12 +695,20 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
       assert.equal(antiSpoofChecks.length, beforeBlockedAttempt);
 
       captureEmbedding = vector(0, 18);
+      const phoneSocket = connectSocket(origin.replace("/api/v1", "/mobile"), { transports: ["websocket"], reconnection: false, auth: { token: matchedToken } });
+      faceTest.after(() => phoneSocket.close());
+      await once(phoneSocket, "realtime.ready", { signal: AbortSignal.timeout(5_000) });
+      const refreshed = once(phoneSocket, "beneficiary.updated", { signal: AbortSignal.timeout(5_000) });
       const office = await request(staffBios + "/re-enroll", facilitator.token, capture());
       assert.equal(office.status, 200, JSON.stringify(office.error));
+      assert.equal((await refreshed)[0].data.type, "MOBILE_ACCOUNT_UPDATED");
       const reset = await getReview();
       assert.equal(reset.attemptsLocked, false);
       assert.equal(reset.failedAttempts24h, 5);
       assert.equal(reset.pickupProfile.source, "STAFF");
+      const phoneProfile = (await request(bios, matchedToken)).data.profile;
+      assert.equal(phoneProfile.id, office.data.biometricProfile.biometricId);
+      assert.equal(phoneProfile.selfEnrolled, false);
       const savedAgain = await replace();
       assert.equal(savedAgain.status, 200, JSON.stringify(savedAgain.error));
 
@@ -713,6 +724,35 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
       unreadablePortrait = false;
       liveCapture = true;
     }
+  });
+  await t.test("Admin creates and edits a walk-in burial draft, attaches mobile evidence, and submits it to DSWD", async () => {
+    const path = "/burial-referrals";
+    const subject = { deceasedName: "Second synthetic burial subject", deathDate: "2025-01-10", relationship: "Relative", purpose: "Synthetic walk-in request" };
+    const { decision: _decision, revision: _revision, office } = mobileDraft;
+    const draft = { ...subject, ...office, beneficiaryId: matchedId, attachments: [] };
+    assert.equal((await request(path, dswd.token, draft)).status, 403);
+    assert.equal((await request(path, outsider.token, draft)).status, 404);
+    const created = await request(path, admin.token, draft);
+    assert.equal(created.status, 201, JSON.stringify(created.error));
+    assert.equal(created.data.referral.status, "DRAFT");
+    const referralId = created.data.referral.referralId;
+    const detailsPath = `${path}/${referralId}`;
+    const edited = await request(detailsPath, admin.token, { ...subject, ...office, purpose: "Updated synthetic walk-in request",
+      attachments: [], version: created.data.referral.version }, "PATCH");
+    assert.equal(edited.status, 200, JSON.stringify(edited.error));
+    const mobile = await submit({ kind: "BURIAL", intakeId: randomUUID(), details: subject,
+      documents: [{ documentType: "OTHER", documentName: "Fixture death certificate" }] }, matchedToken);
+    assert.equal(mobile.status, 200);
+    const attach = await request(`/mobile-account-requests/intakes/${mobile.data.intake.intakeId}/burial-review`, admin.token, {
+      decision: "ATTACH", referralId, revision: mobile.data.intake.revision, referralVersion: edited.data.referral.version,
+    });
+    assert.equal(attach.data?.referralId, referralId, JSON.stringify(attach.error));
+    const submitted = await request(`${detailsPath}/actions`, admin.token, { action: "submit", version: edited.data.referral.version + 1 });
+    assert.equal(submitted.data?.referral.status, "IN_REVIEW", JSON.stringify(submitted.error));
+    assert.equal(submitted.data?.referral.attachments.length, 1);
+    assert.equal((await request(`${detailsPath}/actions`, admin.token, { action: "prepare", version: submitted.data.referral.version, confirmed: true })).status, 403);
+    const mobileTracking = (await request(referralListPath, matchedToken)).data.referrals;
+    assert.ok(mobileTracking.some(item => item.referralId === referralId && item.status === "IN_REVIEW"));
   });
   const matchedEnrollment = await prisma.enrollment.update({
     where: { beneficiaryId_programId: { beneficiaryId: matchedId, programId } },

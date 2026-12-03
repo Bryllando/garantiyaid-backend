@@ -13,7 +13,7 @@ export async function getBurial(tx, user, referralId) {
   return record;
 }
 export function assertBurialActionRole(user, action) {
-  const roles = ['create', 'edit', 'submit'].includes(action) ? ['BARANGAY_FACILITATOR']
+  const roles = ['create', 'edit', 'submit'].includes(action) ? ['SYSTEM_ADMIN', 'BARANGAY_FACILITATOR']
     : ['prepare', 'return'].includes(action) ? ['DSWD_STAFF'] : ['BARANGAY_FACILITATOR', 'DSWD_STAFF'];
   if (!roles.includes(user.role)) throw new AppError(403, 'FORBIDDEN', 'Your role cannot perform this referral action.');
 }

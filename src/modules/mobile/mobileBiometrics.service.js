@@ -29,7 +29,7 @@ async function readStatus(session, database) {
   const profileStatus = biometricProfileStatus(profile);
   const { source, reason } = await mobileFaceAccess(session.account, profile, database);
   return { enrollmentMethod: "staff_assisted", processorMode: env.biometricProcessorMode.toLowerCase(), policy: mobileBiometricPolicy(),
-    selfEnrollment: { available: Boolean(source), reason: reason ?? null },
+    selfEnrollment: { available: Boolean(source), reason: reason ?? null, ...(source && { reference: source }) },
     consent: consent ? { id: consent.consentId, version: consent.consentVersion,
       status: consentEffectiveStatus(consent).toLowerCase(), consentedAt: consent.consentedAt.toISOString(),
       revokedAt: consent.revokedAt?.toISOString() ?? null, retentionUntil: consent.retentionUntil.toISOString() } : null,

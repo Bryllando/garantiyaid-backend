@@ -21,7 +21,13 @@ test('burial input rejects impossible/future death dates, unknown fields, and re
 test('Barangay scope is mandatory and Admin cannot decide or issue burial referrals', () => {
   assert.deepEqual(burialScope(barangay), { beneficiary: { barangayId: barangay.barangayId } });
   assert.throws(() => burialScope({ ...barangay, barangayId: null }), error => error.statusCode === 403);
-  for (const action of ['create', 'edit', 'submit', 'return', 'prepare', 'issue', 'close']) assert.throws(() => assertBurialActionRole({ role: 'SYSTEM_ADMIN' }, action), error => error.statusCode === 403);
+  const admin = { role: 'SYSTEM_ADMIN' };
+  assert.deepEqual(burialScope(admin), { beneficiary: {} });
+  for (const action of ['create', 'edit', 'submit']) {
+    assert.doesNotThrow(() => assertBurialActionRole(admin, action));
+    assert.throws(() => assertBurialActionRole(reviewer, action), error => error.statusCode === 403);
+  }
+  for (const action of ['return', 'prepare', 'issue', 'close']) assert.throws(() => assertBurialActionRole(admin, action), error => error.statusCode === 403);
   assert.throws(() => assertBurialActionRole(barangay, 'prepare'), error => error.statusCode === 403);
 });
 test('review and issuance enforce independent actors, current versions, active applicants and state order', () => {
