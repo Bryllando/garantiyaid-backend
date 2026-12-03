@@ -25,7 +25,6 @@ import {
   assertActiveDistributionBarangay,
   assertActiveDistributionProgram,
   assertNoDistributionOverlap,
-  buildDistributionOverlapWhere,
   distributionSelect,
   distributionToResponse,
 } from "../src/modules/distributions/distribution.service.js";
@@ -233,24 +232,40 @@ test("only draft events are editable and Phase 4 permits open or cancellation tr
   );
 });
 
-test("overlap query reserves time only for draft and open events and ignores the edited record", () => {
-  const distribution = validDistribution();
-  assert.deepEqual(buildDistributionOverlapWhere({
-    distributionId,
-    barangayId,
-    distributionDate: distribution.distributionDate,
-    startTime: distribution.startTime,
-    endTime: distribution.endTime,
-  }), {
-    distributionId: { not: distributionId },
-    barangayId,
-    distributionDate: distribution.distributionDate,
-    status: { in: ["DRAFT", "OPEN"] },
-    AND: [
-      { startTime: { lt: distribution.endTime } },
-      { endTime: { gt: distribution.startTime } },
-    ],
-  });
+test("overlap query checks actual Philippine session times before falling back to a summary without slots", async () => {
+  const distribution = validDistribution({ distributionId });
+  const slotOverlap = { OR: [{
+    slotStart: { lt: new Date("2099-08-21T02:00:00Z") },
+    slotEnd: { gt: new Date("2099-08-20T23:00:00Z") },
+  }] };
+  const database = {
+    distributionSlot: { findMany: async () => [{
+      sessionId: "session",
+      slotStart: new Date("2099-08-20T23:00:00Z"),
+      slotEnd: new Date("2099-08-21T02:00:00Z"),
+    }] },
+    distribution: { findFirst: async ({ where, select }) => {
+      assert.deepEqual(select.slots.where, slotOverlap);
+      assert.deepEqual(where, {
+        distributionId: { not: distributionId },
+        barangayId,
+        status: { in: ["DRAFT", "OPEN"] },
+        OR: [
+          { slots: { some: slotOverlap } },
+          {
+            slots: { none: {} },
+            OR: [{
+              distributionDate: new Date("2099-08-21"),
+              startTime: { lt: new Date("1970-01-01T10:00:00Z") },
+              endTime: { gt: new Date("1970-01-01T07:00:00Z") },
+            }],
+          },
+        ],
+      });
+      return null;
+    } },
+  };
+  await assertNoDistributionOverlap(distribution, database);
 });
 
 test("distribution references require an active program and active barangay", async () => {
@@ -287,18 +302,19 @@ test("distribution references require an active program and active barangay", as
   );
 });
 
-test("overlap validation allows empty results and reports the conflicting event", async () => {
-  await assert.doesNotReject(() => assertNoDistributionOverlap(validDistribution(), {
-    distribution: { findFirst: async () => null },
-  }));
+test("overlap validation reports the conflicting event and its overlapping slot in Philippine time", async () => {
   await assert.rejects(
     () => assertNoDistributionOverlap(validDistribution(), {
       distribution: {
         findFirst: async () => ({
+          ...validDistribution(),
           distributionId,
           title: "Existing event",
-          startTime: new Date("1970-01-01T08:00:00.000Z"),
-          endTime: new Date("1970-01-01T10:00:00.000Z"),
+          status: "OPEN",
+          slots: [{
+            slotStart: new Date("2099-08-20T01:00:00Z"),
+            slotEnd: new Date("2099-08-20T01:30:00Z"),
+          }],
         }),
       },
     }),
@@ -306,6 +322,8 @@ test("overlap validation allows empty results and reports the conflicting event"
       error.statusCode === 409
       && error.code === "DISTRIBUTION_TIME_CONFLICT"
       && error.details.conflictingDistributionId === distributionId
+      && error.message.includes('"Existing event" (open)')
+      && error.message.includes("2099-08-20, 09:00–09:30 Philippine time")
     ),
   );
 });

@@ -63,6 +63,7 @@ test('Admin and assigned Barangay generate slots with scoped lookup, serializabl
   });
   for (const role of ['SYSTEM_ADMIN', 'BARANGAY_FACILITATOR']) {
     const lookup = t.mock.method(database.distribution, 'findFirst', async ({ where }) => {
+      if (where.OR) return null;
       assert.deepEqual(where, { distributionId, ...(role === 'BARANGAY_FACILITATOR' ? { barangayId } : {}) });
       return event;
     });
@@ -77,19 +78,23 @@ test('Admin and assigned Barangay generate slots with scoped lookup, serializabl
 });
 
 test('slot generation ignores closed and cancelled distributions and blocks draft and open overlaps', async t => {
-  t.mock.method(database.distribution, 'findFirst', async () => event);
   let otherStatus;
-  t.mock.method(database.distributionSlot, 'findFirst', async ({ where }) => {
-    assert.equal(where.distribution.barangayId, barangayId);
+  t.mock.method(database.distribution, 'findFirst', async ({ where }) => {
+    if (!where.OR) return event;
+    assert.equal(where.barangayId, barangayId);
     assert.deepEqual(where.distributionId, { not: distributionId });
-    return where.distribution.status.in.includes(otherStatus) ? { distributionId: 'other-event' } : null;
+    assert.deepEqual(where.OR[1].slots, { none: {} });
+    return where.status.in.includes(otherStatus) ? {
+      ...event, distributionId: 'other-event', title: 'Another distribution', status: otherStatus, slots: [],
+    } : null;
   });
   const write = t.mock.method(database.distributionSlot, 'createMany', async () => {});
   for (otherStatus of ['CLOSED', 'CANCELLED']) {
     assert.equal((await invoke(generateDistributionSlots, request())).status, 201);
   }
   for (otherStatus of ['DRAFT', 'OPEN']) {
-    await assert.rejects(invoke(generateDistributionSlots, request()), error => error.code === 'DISTRIBUTION_SESSION_TIME_CONFLICT');
+    await assert.rejects(invoke(generateDistributionSlots, request()), error =>
+      error.code === 'DISTRIBUTION_SESSION_TIME_CONFLICT' && error.details.conflictingDistributionId === 'other-event');
   }
   assert.equal(write.mock.callCount(), 2);
 });

@@ -1,8 +1,13 @@
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 import { distributionAccessWhere } from "./distribution.policy.js";
+import {
+  distributionSessionWindows,
+  formatPhilippineInstant,
+  philippineInstant,
+} from "./distributionSlot.service.js";
 
-export const DISTRIBUTION_TIME_RESERVING_STATUSES = Object.freeze(["DRAFT", "OPEN"]);
+const DISTRIBUTION_TIME_RESERVING_STATUSES = Object.freeze(["DRAFT", "OPEN"]);
 
 export const distributionSelect = {
   distributionId: true,
@@ -126,7 +131,7 @@ export function assertDistributionConfigurationValid(distribution, now = new Dat
 }
 
 export function assertDistributionWindowNotEnded(distribution, now = new Date()) {
-  const endsAt = new Date(`${distribution.distributionDate.toISOString().slice(0, 10)}T${distribution.endTime.toISOString().slice(11, 16)}:00+08:00`);
+  const endsAt = philippineInstant(distribution.distributionDate, timeMinutes(distribution.endTime));
   if (endsAt <= now) {
     throw new AppError(400, "DISTRIBUTION_WINDOW_ENDED", "This service time has already ended in Philippine time. Choose a future date or a later service time before saving the event.");
   }
@@ -203,44 +208,85 @@ export async function assertActiveDistributionBarangay(barangayId, database = pr
   }
 }
 
-export function buildDistributionOverlapWhere({
-  distributionId,
-  barangayId,
-  distributionDate,
-  startTime,
-  endTime,
-}) {
+function summaryOverlapWhere({ startsAt, endsAt }) {
+  const localStart = formatPhilippineInstant(startsAt);
+  const localEnd = formatPhilippineInstant(endsAt);
   return {
-    ...(distributionId ? { distributionId: { not: distributionId } } : {}),
-    barangayId,
-    distributionDate,
-    status: { in: DISTRIBUTION_TIME_RESERVING_STATUSES },
-    AND: [
-      { startTime: { lt: endTime } },
-      { endTime: { gt: startTime } },
-    ],
+    distributionDate: new Date(`${localStart.slice(0, 10)}T00:00:00Z`),
+    startTime: { lt: new Date(`1970-01-01T${localEnd.slice(11, 19)}Z`) },
+    endTime: { gt: new Date(`1970-01-01T${localStart.slice(11, 19)}Z`) },
   };
 }
 
-export async function assertNoDistributionOverlap(distribution, database = prisma) {
+export async function assertNoDistributionScheduleOverlap(
+  { distributionId, barangayId },
+  windows,
+  database,
+  code = "DISTRIBUTION_TIME_CONFLICT",
+) {
+  const slotOverlap = {
+    OR: windows.map(({ startsAt, endsAt }) => ({
+      slotStart: { lt: endsAt },
+      slotEnd: { gt: startsAt },
+    })),
+  };
   const conflict = await database.distribution.findFirst({
-    where: buildDistributionOverlapWhere(distribution),
+    where: {
+      ...(distributionId ? { distributionId: { not: distributionId } } : {}),
+      barangayId,
+      status: { in: DISTRIBUTION_TIME_RESERVING_STATUSES },
+      OR: [
+        { slots: { some: slotOverlap } },
+        { slots: { none: {} }, OR: windows.map(summaryOverlapWhere) },
+      ],
+    },
+    orderBy: [{ distributionDate: "asc" }, { startTime: "asc" }, { distributionId: "asc" }],
     select: {
       distributionId: true,
       title: true,
+      status: true,
+      distributionDate: true,
       startTime: true,
       endTime: true,
+      slots: {
+        where: slotOverlap,
+        orderBy: { slotStart: "asc" },
+        take: 1,
+        select: { slotStart: true, slotEnd: true },
+      },
     },
   });
 
-  if (conflict) {
-    throw new AppError(
-      409,
-      "DISTRIBUTION_TIME_CONFLICT",
-      "A draft or open distribution overlaps this barangay, date, and time range.",
-      { conflictingDistributionId: conflict.distributionId },
-    );
+  if (!conflict) return;
+
+  let { distributionDate, startTime, endTime } = distributionToResponse(conflict);
+  const [slot] = conflict.slots;
+  if (slot) {
+    const start = formatPhilippineInstant(slot.slotStart);
+    distributionDate = start.slice(0, 10);
+    startTime = start.slice(11, 16);
+    endTime = formatPhilippineInstant(slot.slotEnd).slice(11, 16);
   }
+
+  throw new AppError(
+    409,
+    code,
+    `"${conflict.title}" (${conflict.status.toLowerCase()}) overlaps this barangay on ${distributionDate}, ${startTime}–${endTime} Philippine time.`,
+    { conflictingDistributionId: conflict.distributionId },
+  );
+}
+
+export async function assertNoDistributionOverlap(distribution, database = prisma) {
+  const { distributionId, distributionDate, startTime, endTime } = distribution;
+  const slots = distributionId ? await database.distributionSlot.findMany({
+    where: { distributionId },
+    select: { sessionId: true, slotStart: true, slotEnd: true },
+  }) : [];
+  const windows = slots.length ? distributionSessionWindows(slots) : [{
+    startsAt: philippineInstant(distributionDate, timeMinutes(startTime)),
+    endsAt: philippineInstant(distributionDate, timeMinutes(endTime)),
+  }];
+  await assertNoDistributionScheduleOverlap(distribution, windows, database);
 }
 
 export async function getDistributionOrThrow(distributionId, staffUser, database = prisma) {

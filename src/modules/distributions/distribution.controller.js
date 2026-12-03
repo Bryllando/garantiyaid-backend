@@ -224,8 +224,9 @@ export const updateDistribution = asyncHandler(async (req, res) => {
   }
   const nextDistribution = { ...existingDistribution, ...req.validatedBody };
   assertDistributionConfigurationValid(nextDistribution);
+  const updatesSchedule = DISTRIBUTION_SCHEDULE_FIELDS.some(field => Object.hasOwn(req.validatedBody, field));
   // Package edits must remain possible when later sessions are still upcoming.
-  if (DISTRIBUTION_SCHEDULE_FIELDS.some(field => Object.hasOwn(req.validatedBody, field))) {
+  if (updatesSchedule) {
     assertDistributionWindowNotEnded(nextDistribution);
   }
 
@@ -242,13 +243,9 @@ export const updateDistribution = asyncHandler(async (req, res) => {
     );
     await assertActiveDistributionProgram(nextDistribution.programId, tx);
     await assertActiveDistributionBarangay(nextDistribution.barangayId, tx);
-    await assertNoDistributionOverlap({
-      distributionId: existingDistribution.distributionId,
-      barangayId: nextDistribution.barangayId,
-      distributionDate: nextDistribution.distributionDate,
-      startTime: nextDistribution.startTime,
-      endTime: nextDistribution.endTime,
-    }, tx);
+    if (updatesSchedule || nextDistribution.barangayId !== existingDistribution.barangayId) {
+      await assertNoDistributionOverlap(nextDistribution, tx);
+    }
 
     const update = await tx.distribution.updateMany({
       where: {

@@ -8,11 +8,12 @@ import {
   assertDistributionReadAllowed,
   assertDistributionScheduleManageAllowed,
 } from "./distribution.policy.js";
-import { DISTRIBUTION_TIME_RESERVING_STATUSES } from "./distribution.service.js";
+import { assertNoDistributionScheduleOverlap } from "./distribution.service.js";
 import {
   assertDistributionSlotsManageable,
   assertDistributionSlotTransition,
   buildDistributionSlotRows,
+  distributionSessionWindows,
   distributionSlotSelect,
   distributionSlotToResponse,
   getDistributionSlotOrThrow,
@@ -51,41 +52,6 @@ async function readGeneratedSlots(distributionId) {
   });
 }
 
-async function assertNoSessionSlotConflict(database, distribution, rows) {
-  const boundsBySession = new Map();
-  for (const row of rows) {
-    const bounds = boundsBySession.get(row.sessionId) ?? {
-      startsAt: row.slotStart,
-      endsAt: row.slotEnd,
-    };
-    if (row.slotStart < bounds.startsAt) bounds.startsAt = row.slotStart;
-    if (row.slotEnd > bounds.endsAt) bounds.endsAt = row.slotEnd;
-    boundsBySession.set(row.sessionId, bounds);
-  }
-  const conflict = await database.distributionSlot.findFirst({
-    where: {
-      distributionId: { not: distribution.distributionId },
-      distribution: {
-        barangayId: distribution.barangayId,
-        status: { in: DISTRIBUTION_TIME_RESERVING_STATUSES },
-      },
-      OR: [...boundsBySession.values()].map((bounds) => ({
-        slotStart: { lt: bounds.endsAt },
-        slotEnd: { gt: bounds.startsAt },
-      })),
-    },
-    select: { distributionId: true, sessionLabel: true, slotStart: true, slotEnd: true },
-  });
-  if (conflict) {
-    throw new AppError(
-      409,
-      "DISTRIBUTION_SESSION_TIME_CONFLICT",
-      "A service session overlaps a draft or open distribution in this Barangay.",
-      { conflictingDistributionId: conflict.distributionId },
-    );
-  }
-}
-
 export const generateDistributionSlots = asyncHandler(async (req, res) => {
   assertDistributionScheduleManageAllowed(req.staffUser);
   const { distributionId } = req.validatedParams;
@@ -119,7 +85,9 @@ export const generateDistributionSlots = asyncHandler(async (req, res) => {
         throw new AppError(409, "SERVICE_AREA_REVIEW_REQUIRED", "Review and register these Sitios/Puroks under the event's barangay in Administration before creating area-specific sessions.", { serviceAreas: unregistered });
       }
     }
-    await assertNoSessionSlotConflict(tx, distribution, rows);
+    await assertNoDistributionScheduleOverlap(
+      distribution, distributionSessionWindows(rows), tx, "DISTRIBUTION_SESSION_TIME_CONFLICT",
+    );
     await tx.distributionSlot.createMany({ data: rows });
     const sessionCount = new Set(rows.map((row) => row.sessionId)).size;
     const totalCapacity = rows.reduce((total, row) => total + row.capacity, 0);

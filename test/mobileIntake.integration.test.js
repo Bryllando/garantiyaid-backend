@@ -675,6 +675,51 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     assert.equal(await prisma.enrollment.count({ where: { programId: budgetProgramId, status: "APPROVED" } }), 2);
   });
 
+  await t.test("distribution conflicts follow generated sessions and release both windows when closed", async () => {
+    const distributionDate = "2098-12-03";
+    const laterDate = "2098-12-04";
+    const input = {
+      programId: secondProgramId, barangayId, distributionDate, title: "Draft scheduling fixture",
+      startTime: "16:00", endTime: "18:40", slotDurationMinutes: 40, location: "Fixture hall",
+    };
+    const create = (override = {}) => request("/distributions", admin.token, { ...input, ...override });
+    const event = await create();
+    assert.equal(event.status, 201, event.error?.message);
+    const { distributionId } = event.data.distribution;
+    const summaryConflict = await create({ title: "Same summary with no sessions" });
+    assert.equal(summaryConflict.error?.code, "DISTRIBUTION_TIME_CONFLICT");
+    assert.match(summaryConflict.error.message, /Draft scheduling fixture.*16:00–18:40/);
+
+    const generate = (id, sessions) => request(`/distributions/${id}/slots/generate`, admin.token, {
+      sessions: sessions.map(({ date, startTime, endTime }) => ({
+        date, startTime, endTime, label: "Service session", location: "Fixture hall", capacity: 10,
+      })),
+    });
+    const slots = await generate(distributionId, [
+      { date: distributionDate, startTime: "13:00", endTime: "15:00" },
+      { date: laterDate, startTime: "07:00", endTime: "09:00" },
+    ]);
+    assert.equal(slots.status, 201, slots.error?.message);
+    const summaryAvailable = await create({ title: "New event in the released window" });
+    assert.equal(summaryAvailable.status, 201, summaryAvailable.error?.message);
+    const laterInput = { distributionDate: laterDate, startTime: "07:40", endTime: "08:20" };
+    const laterConflict = await create(laterInput);
+    assert.equal(laterConflict.status, 409);
+    assert.equal(laterConflict.error.details.conflictingDistributionId, distributionId);
+    assert.match(laterConflict.error.message, /2098-12-04, 07:40–08:20 Philippine time/);
+    const adjacent = await create({ startTime: "15:00", endTime: "15:40", title: "Adjacent event" });
+    assert.equal(adjacent.status, 201, adjacent.error?.message);
+    const sessionConflict = await generate(adjacent.data.distribution.distributionId, [
+      { date: distributionDate, startTime: "16:00", endTime: "16:40" },
+    ]);
+    assert.equal(sessionConflict.error?.code, "DISTRIBUTION_SESSION_TIME_CONFLICT");
+    assert.equal(sessionConflict.error.details.conflictingDistributionId, summaryAvailable.data.distribution.distributionId);
+
+    await prisma.distribution.update({ where: { distributionId }, data: { status: "CLOSED", closedAt: new Date() } });
+    const afterClosure = await create(laterInput);
+    assert.equal(afterClosure.status, 201, afterClosure.error?.message);
+  });
+
   await t.test("Admin moves the existing record to the verified number and revokes the old login", async recovery => {
     const password = { newPassword: "FixtureOnly2026" };
     assert.equal((await request(`${base}/password`, mobile, password, "PUT")).status, 200);

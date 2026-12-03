@@ -48,12 +48,12 @@ function minutesAsTime(minutes) {
   return `${hours}:${minute}`;
 }
 
-function philippineInstant(date, minutes) {
+export function philippineInstant(date, minutes) {
   const dateOnly = date.toISOString().slice(0, 10);
   return new Date(`${dateOnly}T${minutesAsTime(minutes)}:00${PHILIPPINE_OFFSET}`);
 }
 
-function formatPhilippineInstant(value) {
+export function formatPhilippineInstant(value) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: PHILIPPINE_TIME_ZONE,
     year: "numeric",
@@ -74,6 +74,20 @@ export function distributionSlotToResponse(slot) {
     slotStart: formatPhilippineInstant(slot.slotStart),
     slotEnd: formatPhilippineInstant(slot.slotEnd),
   };
+}
+
+export function distributionSessionWindows(slots) {
+  const boundsBySession = new Map();
+  for (const slot of slots) {
+    const bounds = boundsBySession.get(slot.sessionId) ?? {
+      startsAt: slot.slotStart,
+      endsAt: slot.slotEnd,
+    };
+    if (slot.slotStart < bounds.startsAt) bounds.startsAt = slot.slotStart;
+    if (slot.slotEnd > bounds.endsAt) bounds.endsAt = slot.slotEnd;
+    boundsBySession.set(slot.sessionId, bounds);
+  }
+  return [...boundsBySession.values()];
 }
 
 function normalizedServiceArea(value) {
