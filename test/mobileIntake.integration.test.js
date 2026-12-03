@@ -752,6 +752,29 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
       const unreadableReview = (await request(`${beneficiaryPath}/biometrics/mobile-face`, facilitator.token)).data;
       assert.equal(unreadableReview.lastMobileAttempt.reason, "ID_PORTRAIT_UNREADABLE");
       assert.equal(unreadableReview.setupReason, "STAFF_ENROLLMENT_REQUIRED");
+      assert.equal(unreadableReview.pickupProfile.status, "NOT_ENROLLED");
+      assert.equal((await request(bios, accessToken)).data.profile, null);
+
+      const enrollAtOffice = staffToken => request(`${beneficiaryPath}/biometrics/enroll`, staffToken, capture(manualConsent.consentId));
+      assert.equal((await enrollAtOffice(outsider.token)).status, 404);
+      assert.equal((await enrollAtOffice(admin.token)).status, 403);
+      liveCapture = false;
+      assert.equal((await enrollAtOffice(facilitator.token)).error?.code, "BIOMETRIC_LIVENESS_FAILED");
+      liveCapture = true;
+      captureEmbedding = vector(0, 27);
+      const firstOfficeEnrollment = await enrollAtOffice(facilitator.token);
+      assert.equal(firstOfficeEnrollment.status, 201, JSON.stringify(firstOfficeEnrollment.error));
+      assert.equal(firstOfficeEnrollment.data.duplicateReview.required, false);
+      const [officeReview, mobileReview] = await Promise.all([
+        request(`${beneficiaryPath}/biometrics/mobile-face`, facilitator.token),
+        request(bios, accessToken),
+      ]);
+      assert.equal(officeReview.data.setupReason, null);
+      assert.equal(officeReview.data.pickupProfile.status, "ENROLLED");
+      assert.equal(officeReview.data.pickupProfile.source, "STAFF");
+      assert.equal(mobileReview.data.profile.status, "enrolled");
+      assert.equal(mobileReview.data.profile.id, firstOfficeEnrollment.data.biometricProfile.biometricId);
+      assert.equal(mobileReview.data.profile.selfEnrolled, false);
     } finally {
       captureEmbedding = embedding;
       portraitEmbedding = undefined;
