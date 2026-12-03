@@ -11,7 +11,7 @@ import { validateBody, validateParams, validateQuery } from "../../middleware/va
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
-import { closeMobileSessionSockets, publishMobileAccountUpdated } from "../../realtime/socket.js";
+import { closeMobileSessionSockets, publishBeneficiaryEvent, publishMobileAccountUpdated } from "../../realtime/socket.js";
 import { publishMobileSessionRevocations } from "../../realtime/notification.relay.js";
 import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import { authenticateMobile } from "./mobileAccount.auth.js";
@@ -22,6 +22,8 @@ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument
 import { approveIdentityAtLink, assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, enrollPickupFaceAtLink, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
 import { DELETED_MOBILE_LOGIN_ISSUER, lockMobileAccount } from "../mobile/mobile.service.js";
 import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
+import { getProfileChangeReview, reviewProfileChange } from "../mobile/mobileIntake.service.js";
+import { profileChangeReviewSchema, profileChangeScope } from "../mobile/profileChange.service.js";
 
 const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
   barangayId: z.uuid(), revision: z.number().int().positive().optional(),
@@ -143,12 +145,45 @@ staffMobileAccountRoutes.get("/", validateQuery(staffListSchema), asyncHandler(a
 }));
 
 staffMobileAccountRoutes.get("/summary", asyncHandler(async (req, res) => {
-  const [accounts, burials] = await Promise.all([
+  const [accounts, burials, profileChangePendingCount] = await Promise.all([
     prisma.mobileBeneficiaryAccount.count({ where: { status: "PENDING", ...beneficiaryAccessScope(req.staffUser) } }),
     prisma.mobileIntake.count({ where: { kind: "BURIAL", status: "SUBMITTED", ...intakeStaffScope(req.staffUser) } }),
+    prisma.mobileIntake.count({ where: { ...profileChangeScope(req.staffUser), status: "SUBMITTED" } }),
   ]);
-  res.json({ success: true, data: { pendingCount: accounts + burials } });
+  res.json({ success: true, data: { pendingCount: accounts + burials, profileChangePendingCount } });
 }));
+
+const profileChangeListSchema = listSchema.pick({ page: true, pageSize: true }).extend({
+  status: z.enum(["SUBMITTED", "CORRECTION", "COMPLETED", "REJECTED"]).default("SUBMITTED"),
+});
+staffMobileAccountRoutes.get("/profile-changes", validateQuery(profileChangeListSchema), asyncHandler(async (req, res) => {
+  const { status, page, pageSize } = req.validatedQuery;
+  const where = { ...profileChangeScope(req.staffUser), status };
+  const [intakes, total] = await Promise.all([
+    prisma.mobileIntake.findMany({ where, select: { intakeId: true, status: true, submittedAt: true,
+      account: { select: { beneficiary: { select: { beneficiaryId: true, firstName: true, middleName: true, lastName: true,
+        barangay: { select: { barangayName: true, city: true } } } } } } },
+      orderBy: [{ submittedAt: status === "SUBMITTED" ? "asc" : "desc" }, { intakeId: "asc" }],
+      skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.mobileIntake.count({ where }),
+  ]);
+  res.json({ success: true, data: { intakes: intakes.map(({ account, ...intake }) => ({ ...intake, beneficiary: account.beneficiary })),
+    pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } } });
+}));
+
+staffMobileAccountRoutes.get("/profile-changes/:intakeId", validateParams(intakeParams), asyncHandler(async (req, res) => {
+  const intake = await getProfileChangeReview(req.validatedParams.intakeId, req.staffUser);
+  res.json({ success: true, data: { intake } });
+}));
+
+staffMobileAccountRoutes.post("/profile-changes/:intakeId/decision", validateParams(intakeParams), validateBody(profileChangeReviewSchema),
+  asyncHandler(async (req, res) => {
+    const { intakeId } = req.validatedParams;
+    const { status, beneficiaryId, notificationType } = await reviewProfileChange(intakeId, req.staffUser, req.validatedBody, clientIpAddress(req));
+    await notifyBeneficiaries([{ beneficiaryId, type: notificationType, key: `profile-change:${intakeId}:${req.validatedBody.revision}` }]);
+    publishBeneficiaryEvent(beneficiaryId, { type: "MOBILE_ACCOUNT_UPDATED" });
+    res.json({ success: true, data: { intakeId, status } });
+  }));
 
 staffMobileAccountRoutes.get("/intakes", validateQuery(listSchema), asyncHandler(async (req, res) => {
   const { status, page, pageSize } = req.validatedQuery;

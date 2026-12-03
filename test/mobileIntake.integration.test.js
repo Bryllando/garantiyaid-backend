@@ -34,7 +34,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   db.searchParams.set("options", `-c search_path=${schema}`);
   Object.assign(process.env, { DATABASE_URL: db.href, NODE_ENV: "test", UPLOAD_ROOT: uploadRoot, AUTH_RATE_LIMIT_PER_15_MINUTES: "100",
     DEV_QUICK_LOGIN_ENABLED: "false", FIELD_ENCRYPTION_KEY: "01".repeat(32), MOBILE_AUTH_MODE: "DEVELOPMENT", MOBILE_AUTH_SECRET: "fixture secret used only by this mobile intake test",
-    MOBILE_PUSH_MODE: "EXPO" });
+    MOBILE_PUSH_MODE: "EXPO", BIOMETRIC_RATE_LIMIT_PER_15_MINUTES: "100" });
   const migration = spawnSync(process.execPath, ["node_modules/prisma/build/index.js", "migrate", "deploy"], { encoding: "utf8", timeout: 60_000 });
   assert.equal(migration.status, 0, migration.stderr);
   const { TransactionPrismaPg } = await import("../src/lib/transactionPgAdapter.js");
@@ -108,7 +108,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   function submit(details, token = mobile) {
     const form = new FormData();
     form.append("submission", JSON.stringify(details));
-    const names = details.kind === "REGISTRATION" ? ["photo-id.jpg", "birth-certificate.jpg"] : ["fixture.jpg"];
+    const names = details.kind === "REGISTRATION" ? ["photo-id.jpg", "birth-certificate.jpg"] : details.documents.map(() => "fixture.jpg");
     for (const name of names) form.append("documents", image, name);
     if (details.kind === "REGISTRATION") form.append("selfie", image, "selfie.jpg");
     return request("/mobile/intakes", token, form);
@@ -122,6 +122,8 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const referralListPath = "/mobile/beneficiaries/me/burial-referrals";
   assert.equal((await request(applicationPath, mobile, { programId })).error.code, "LINK_REQUIRED");
   assert.equal((await request(referralListPath, mobile)).error.code, "LINK_REQUIRED");
+  assert.equal((await submit({ kind: "PROFILE_CHANGE", intakeId: randomUUID(),
+    details: { changes: { address: "Another address" }, reason: "Correct the fixture address." }, documents: [] })).error.code, "LINK_REQUIRED");
   assert.equal((await request(referralListPath + "/" + randomUUID() + "/letter.pdf", mobile)).error.code, "LINK_REQUIRED");
   const pickupFace = { consentGiven: true, consentVersion: "v1.0" };
   assert.ok((await request("/mobile/beneficiaries/me", mobile)).data.serverFeatures.includes("registration_face_enrollment"));
@@ -646,6 +648,100 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const claimPass = await request(`/mobile/beneficiaries/me/claim-pass?distributionId=${qrEvent.distributionId}`, matchedToken, {});
   assert.equal(claimPass.status, 200, JSON.stringify(claimPass.error));
   assert.match(claimPass.data.claimCode, /^gya1_/);
+
+  await t.test("profile changes preserve the official record until scoped staff approve a current request", async review => {
+    const queue = "/mobile-account-requests/profile-changes";
+    const summary = "/mobile-account-requests/summary";
+    const profile = "/mobile/beneficiaries/me";
+    const getOfficial = () => prisma.beneficiary.findUniqueOrThrow({ where: { beneficiaryId: matchedId } });
+    const input = (changes, documents = []) => ({ kind: "PROFILE_CHANGE", intakeId: randomUUID(),
+      details: { changes, reason: "Correct the synthetic official record." }, documents });
+    const send = body => submit(body, matchedToken);
+    const inspect = (body, token = facilitator.token) => request(`${queue}/${body.intakeId}`, token);
+    const decide = (body, token, data) => request(`${queue}/${body.intakeId}/decision`, token, data);
+    const official = await getOfficial();
+    assert.ok((await request(profile, matchedToken)).data.serverFeatures.includes("profile_change_requests"));
+    assert.equal((await send(input({ address: official.address }))).error.code, "PROFILE_CHANGE_UNCHANGED");
+    assert.equal((await send(input({ firstName: "New first name" }))).error.code, "PROFILE_CHANGE_EVIDENCE_REQUIRED");
+    assert.equal((await send(input({ barangayId: barangays[1].barangayId }))).error.code, "PROFILE_CHANGE_RESIDENCY_REQUIRED");
+
+    const candidates = [input({ address: "New address within the same barangay" }), input({ address: "Another proposed address" })];
+    const submissions = await Promise.all(candidates.map(send));
+    const winner = submissions.findIndex(result => result.status === 200);
+    assert.notEqual(winner, -1);
+    const local = candidates[winner];
+    const sent = submissions[winner];
+    assert.equal(submissions[1 - winner].error.code, "PROFILE_CHANGE_PENDING");
+    assert.equal(sent.status, 200, JSON.stringify(sent.error));
+    assert.equal(sent.data.intake.details.current.address, official.address);
+    assert.equal((await send(local)).data.intake.revision, 1);
+    assert.equal((await send(input({ address: "Another address" }))).error.code, "PROFILE_CHANGE_PENDING");
+    assert.equal((await request(summary, facilitator.token)).data.profileChangePendingCount, 1);
+    assert.equal((await request(summary, outsider.token)).data.profileChangePendingCount, 0);
+    assert.equal((await request(queue, facilitator.token)).data.intakes[0].intakeId, local.intakeId);
+    assert.equal((await request(queue, dswd.token)).status, 403);
+    assert.equal((await inspect(local, outsider.token)).status, 404);
+    assert.equal((await inspect(local)).data.intake.review.canApprove, true);
+    assert.equal((await decide(local, facilitator.token, { decision: "APPROVE", revision: 3 })).status, 409);
+    assert.equal((await decide(local, facilitator.token, { decision: "RETURN", revision: 1, note: "Please check the address.", targets: ["birthDate"] })).status, 400);
+    const socket = connectSocket(origin.replace("/api/v1", "/mobile"), { transports: ["websocket"], reconnection: false, auth: { token: matchedToken } });
+    review.after(() => socket.close());
+    await once(socket, "realtime.ready", { signal: AbortSignal.timeout(5_000) });
+    const refreshed = once(socket, "beneficiary.updated", { signal: AbortSignal.timeout(5_000) });
+    assert.equal((await decide(local, facilitator.token, { decision: "RETURN", revision: 1, note: "Please check the address.", targets: ["address"] })).data.status, "CORRECTION");
+    assert.equal((await refreshed)[0].data.type, "MOBILE_ACCOUNT_UPDATED");
+    assert.equal((await getOfficial()).address, official.address);
+    assert.equal((await send(input({ address: "Another address" }))).error.code, "PROFILE_CHANGE_PENDING");
+    assert.equal((await send({ ...local, revision: 2 })).data.intake.revision, 3);
+    assert.equal((await decide(local, facilitator.token, { decision: "REJECT", revision: 3, note: "Declined after checking the address." })).data.status, "REJECTED");
+    assert.equal((await getOfficial()).address, official.address);
+
+    const documents = [{ documentType: "BIRTH_CERTIFICATE" }, { documentType: "PROOF_OF_RESIDENCY" }];
+    const move = input({ firstName: "Updated fixture name", birthDate: "1989-02-28", barangayId: barangays[1].barangayId }, documents);
+    const duplicate = await prisma.beneficiary.create({ data: { ...person, lastName: official.lastName, firstName: move.details.changes.firstName,
+      birthDate: new Date(move.details.changes.birthDate), barangayId: barangays[1].barangayId } });
+    const staged = await send(move);
+    assert.equal(staged.status, 200, JSON.stringify(staged.error));
+    const [file] = staged.data.intake.files;
+    const evidence = `/mobile-account-requests/intakes/${move.intakeId}/documents/${file.fileId}`;
+    assert.equal((await request(evidence, facilitator.token)).status, 200);
+    assert.equal((await request(evidence, outsider.token)).status, 404);
+    const adminReview = await inspect(move, admin.token);
+    assert.equal(adminReview.data.intake.review.openPickups, 1);
+    assert.equal(adminReview.data.intake.barangays.length, 2);
+    const approve = { decision: "APPROVE", revision: 1 };
+    assert.equal((await decide(move, facilitator.token, approve)).error.code, "PROFILE_CHANGE_ADMIN_REQUIRED");
+    assert.equal((await decide(move, admin.token, approve)).error.code, "PROFILE_CHANGE_OPEN_PICKUPS");
+    const acknowledged = { ...approve, acknowledgeOpenPickups: true };
+    assert.equal((await decide(move, admin.token, acknowledged)).error.code, "POSSIBLE_DUPLICATE_BENEFICIARY");
+    assert.equal((await getOfficial()).firstName, official.firstName);
+    await prisma.beneficiary.delete({ where: { beneficiaryId: duplicate.beneficiaryId } });
+    const approved = await decide(move, admin.token, acknowledged);
+    assert.equal(approved.data?.status, "COMPLETED", JSON.stringify(approved.error));
+    const updated = await getOfficial();
+    assert.equal(updated.firstName, move.details.changes.firstName);
+    assert.equal(updated.birthDate.toISOString().slice(0, 10), move.details.changes.birthDate);
+    assert.equal(updated.barangayId, barangays[1].barangayId);
+    assert.equal((await inspect(move)).status, 404);
+    assert.equal((await inspect(move, outsider.token)).status, 200);
+    assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId: matchedId, documentType: "PROOF_OF_RESIDENCY" } }), 1);
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: "BENEFICIARY_PROFILE_CHANGE_APPROVED", recordId: matchedId } });
+    assert.equal(audit.details.before.firstName, official.firstName);
+    assert.equal(audit.details.after.firstName, updated.firstName);
+    const last = (await request(`/beneficiaries/${matchedId}`, admin.token)).data.beneficiary.lastProfileChange;
+    assert.equal(last.intakeId, move.intakeId);
+    assert.equal(last.approvedAt, audit.createdAt.toISOString());
+    const cooldown = await send(input({ address: "Try another profile update" }));
+    assert.equal(cooldown.error.code, "PROFILE_CHANGE_COOLDOWN");
+    assert.equal(Date.parse(cooldown.error.details.nextAllowedAt), +audit.createdAt + 30 * 86_400_000);
+    const history = (await request("/mobile/intakes", matchedToken)).data.intakes;
+    assert.ok(history.some(item => item.intakeId === move.intakeId && item.status === "COMPLETED"));
+    assert.equal((await request(summary, admin.token)).data.profileChangePendingCount, 0);
+    const notices = await prisma.notification.findMany({ where: { beneficiaryId: matchedId, notificationType: { startsWith: "PROFILE_CHANGE_" } } });
+    assert.deepEqual(notices.map(item => item.notificationType).sort(), ["PROFILE_CHANGE_APPROVED", "PROFILE_CHANGE_REJECTED", "PROFILE_CHANGE_RETURNED"]);
+    assert.ok(notices.every(item => item.message && item.messageBs));
+    assert.ok(await prisma.staffNotification.findFirst({ where: { userId: facilitator.user.userId, targetPath: `/beneficiaries?view=profile-changes&profileRequest=${move.intakeId}` } }));
+  });
 
   await prisma.enrollment.update({ where: { beneficiaryId_programId: { beneficiaryId: newBeneficiaryId, programId } },
     data: { status: "APPROVED", reviewedAt: new Date(), reviewedById: admin.user.userId } });

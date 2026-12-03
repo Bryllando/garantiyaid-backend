@@ -17,6 +17,7 @@ import { assertBiometricConsentManageAllowed } from "../biometrics/biometric.pol
 import { publishBeneficiaryEvent, leaveBeneficiaryRoom } from "../../realtime/socket.js";
 import { BENEFICIARY_REMOVED_NOTICE } from "../mobile/mobileNotifications.service.js";
 import { queueMobilePushDeliveries } from "../mobile/mobilePush.service.js";
+import { latestProfileChange } from "../mobile/profileChange.service.js";
 import { permanentlyDeleteBeneficiary, previewBeneficiaryDeletion } from "./beneficiaryDeletion.service.js";
 
 async function writeBeneficiary(operation) {
@@ -87,7 +88,7 @@ export const getBeneficiary = asyncHandler(async (req, res) => {
   );
 
   const linked = beneficiary.mobileAccount?.status === "LINKED";
-  const [intake, mobileAccountDeletion] = await Promise.all([
+  const [intake, mobileAccountDeletion, profileChange] = await Promise.all([
     linked ? prisma.mobileIntake.findFirst({
       where: { kind: "REGISTRATION", status: "COMPLETED", account: { beneficiaryId: beneficiary.beneficiaryId } },
       select: { details: true },
@@ -96,9 +97,12 @@ export const getBeneficiary = asyncHandler(async (req, res) => {
       where: { beneficiaryId: beneficiary.beneficiaryId, status: "LINKED", phoneLogin: { is: { deletedAt: null } } },
       select: { accountId: true, revision: true },
     }) : null,
+    latestProfileChange(beneficiary.beneficiaryId),
   ]);
   res.status(200).json({ success: true, data: { beneficiary: {
     ...beneficiary, registrationProgram: intake?.details?.program, ...(mobileAccountDeletion && { mobileAccountDeletion }),
+    ...(profileChange && { lastProfileChange: { intakeId: profileChange.details.intakeId, approvedAt: profileChange.createdAt,
+      fields: Object.keys(profileChange.details.after) } }),
   } } });
 });
 

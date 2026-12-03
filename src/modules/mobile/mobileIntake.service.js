@@ -6,6 +6,7 @@ import { encryptImportHandoff, decryptImportHandoff } from "../../lib/importEncr
 import { AppError } from "../../utils/AppError.js";
 import { idempotencyRequestHash } from "../../utils/idempotency.js";
 import { createBeneficiarySchema } from "../beneficiaries/beneficiary.schemas.js";
+import { assertNoPotentialDuplicateBeneficiary, ensureActiveBarangay } from "../beneficiaries/beneficiary.service.js";
 import { beneficiaryAccessScope } from "../beneficiaries/beneficiary.policy.js";
 import { createBurialSchema } from "../burial/burial.schemas.js";
 import { assertBurialActionRole, assertBurialTransition, getBurial } from "../burial/burial.service.js";
@@ -20,6 +21,10 @@ import { assertMobileBeneficiaryAccess, DELETED_MOBILE_LOGIN_ISSUER, lockMobileS
 import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
 import { mobileBiometricPolicy } from "./mobileBiometrics.service.js";
 import { burialTrackingSelect, letterAvailable } from "../burial/burialApplicant.service.js";
+import {
+  canApproveProfileChange, changesIdentity, checkProfileChangeSubmission, countOpenPickups, profileChangeApproval,
+  profileChangeDetailsSchema, profileChangeKind, profileChangeScope, profileValues,
+} from "./profileChange.service.js";
 
 const day = 24 * 60 * 60 * 1000;
 const imageTypes = ["image/jpeg", "image/png"];
@@ -36,6 +41,8 @@ const intakeSchema = z.discriminatedUnion("kind", [
     pickupFace: z.object({ consentGiven: z.boolean(), consentVersion: z.literal(mobileBiometricPolicy().version) }).strict().optional(),
   }).strict(),
   z.object({ kind: z.literal("BURIAL"), intakeId: z.uuid(), revision: revision.optional(), details: burialDetails, documents }).strict(),
+  z.object({ kind: z.literal(profileChangeKind), intakeId: z.uuid(), revision: revision.optional(), details: profileChangeDetailsSchema,
+    documents: z.array(beneficiaryDocumentMetadataSchema).max(6) }).strict(),
 ]);
 export const intakeCorrectionSchema = z.object({ note: z.string().trim().min(5).max(2000), targets: z.array(z.string().trim().min(1).max(100)).max(20).default([]) }).strict();
 export const burialIntakeDecisionSchema = z.discriminatedUnion("decision", [
@@ -84,6 +91,7 @@ export async function submitMobileIntake(session, raw, uploads) {
     });
     const input = parsed.data;
     const registration = input.kind === "REGISTRATION";
+    const profileChange = input.kind === profileChangeKind;
     if (documentsUploaded.length !== input.documents.length || Boolean(selfieFile) !== registration) {
       throw new AppError(400, "INCOMPLETE_MOBILE_SUBMISSION", "Attach each listed document and a live selfie for registration.");
     }
@@ -94,11 +102,11 @@ export async function submitMobileIntake(session, raw, uploads) {
       const metadata = await prepareUploadedDocument({ file, body: input.documents[index] });
       files.push({ ...metadata, fileId: randomUUID(), isPhotoId: registration && input.photoIdIndex === index });
     }
-    const details = JSON.parse(JSON.stringify(input.details));
+    const submissionDetails = JSON.parse(JSON.stringify(input.details));
     let selfie, selfieExpiresAt, faceCheck;
     let selfieHash;
     if (registration) {
-      if (input.pickupFace) details.pickupFace = input.pickupFace;
+      if (input.pickupFace) submissionDetails.pickupFace = input.pickupFace;
       const id = files.find(file => file.isPhotoId);
       if (!photoIdTypes.includes(id?.documentType) || !imageTypes.includes(id?.mimeType)) {
         throw new AppError(400, "ID_IMAGE_REQUIRED", "Choose a JPEG or PNG image of the portrait side of your photo ID.");
@@ -113,16 +121,21 @@ export async function submitMobileIntake(session, raw, uploads) {
         faceCheck = { result: "NOT_CHECKED", source: "PHOTO_ID" };
       } finally { buffer.fill(0); }
     }
-    const fingerprint = idempotencyRequestHash({ kind: input.kind, details, ...(input.programId ? { programId: input.programId } : {}),
+    const fingerprint = idempotencyRequestHash({ kind: input.kind, details: submissionDetails, ...(input.programId ? { programId: input.programId } : {}),
       documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
-    const outcome = await prisma.$transaction(async tx => {
+    async function saveIntake(tx) {
+      const details = { ...submissionDetails };
       const account = await lockMobileSession(tx, session);
       assertMobileBeneficiaryAccess(account);
       if (account.link.accountId !== accountId || (!registration && intakeId === accountId)) throw conflict();
       const existing = await tx.mobileIntake.findUnique({ where: { intakeId }, select: { ...intakeDetailsSelect, accountId: true, fingerprint: true } });
       if (existing && (existing.accountId !== accountId || existing.kind !== input.kind)) throw conflict();
       if (existing && existing.status !== "CORRECTION" && existing.fingerprint === fingerprint) return { intake: existing, notifications: [] };
+      if (profileChange && existing?.status === "SUBMITTED") {
+        throw new AppError(409, "PROFILE_CHANGE_PENDING", "You already have a profile change request in progress.", { intakeId });
+      }
       if (existing ? existing.status !== "CORRECTION" || input.revision !== existing.revision : input.revision !== undefined) throw conflict();
+      if (profileChange) details.current = await checkProfileChangeSubmission(tx, account, intakeId, details, files);
       if (registration) {
         if (account.link.status === "LINKED") throw conflict();
         if (input.details.barangayId && input.details.barangayId !== account.link.barangayId) {
@@ -151,15 +164,23 @@ export async function submitMobileIntake(session, raw, uploads) {
       ] }, select: { userId: true } });
       const notifications = [];
       for (const { userId } of recipients) notifications.push(await createStaffNotification({ userId,
-        notificationType: "MOBILE_INTAKE_SUBMITTED", title: registration ? "Mobile registration submitted" : "Mobile burial request submitted",
-        message: "A mobile submission needs review.", targetPath: `/beneficiaries?mobileRequest=${intakeId}&requestType=${input.kind}`,
+        notificationType: "MOBILE_INTAKE_SUBMITTED",
+        title: profileChange ? "Profile change requested" : registration ? "Mobile registration submitted" : "Mobile burial request submitted",
+        message: "A mobile submission needs review.", targetPath: profileChange
+          ? `/beneficiaries?view=profile-changes&profileRequest=${intakeId}`
+          : `/beneficiaries?mobileRequest=${intakeId}&requestType=${input.kind}`,
         deduplicationKey: `mobile-intake:${intakeId}:${intake.revision}`,
       }, tx));
       await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_INTAKE_SUBMITTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
         details: { intakeId, kind: input.kind, revision: intake.revision, ...(registration ? { consentVersion: input.consentVersion } : {}),
           ...(input.pickupFace && { pickupFace: input.pickupFace }) } } });
       return { intake, notifications, saved: true, previousFiles: existing?.files ?? [] };
-    }, { isolationLevel: "Serializable" });
+    }
+    const save = () => prisma.$transaction(saveIntake, { isolationLevel: "Serializable" });
+    const outcome = await save().catch(error => {
+      if (profileChange && ["P2002", "P2034"].includes(error.code)) return save();
+      throw error;
+    });
     retained = Boolean(outcome.saved);
     previousFiles = outcome.previousFiles ?? [];
     await Promise.allSettled(outcome.notifications.map(notification => publishStaffNotificationCreated(notification)));
@@ -183,7 +204,9 @@ export const intakeStaffScope = staff => {
 };
 
 export async function getStaffIntake(intakeId, staff, select = intakeDetailsSelect, database = prisma) {
-  const intake = await database.mobileIntake.findFirst({ where: { intakeId, ...intakeStaffScope(staff) }, select });
+  const intake = await database.mobileIntake.findFirst({ where: { intakeId, OR: [
+    profileChangeScope(staff), { kind: { not: profileChangeKind }, ...intakeStaffScope(staff) },
+  ] }, select });
   if (!intake) throw new AppError(404, "MOBILE_INTAKE_NOT_FOUND", "Submission was not found.");
   return intake;
 }
@@ -273,9 +296,71 @@ async function attachIntakeFiles(tx, intake, beneficiaryId) {
   return { attachments, photoIdDocumentId };
 }
 
+const profilePersonSelect = Object.fromEntries(["beneficiaryId", "firstName", "middleName", "lastName", "birthDate", "address",
+  "sitioPurok", "barangayId"].map(field => [field, true]));
+
+export async function getProfileChangeReview(intakeId, staff, database = prisma) {
+  const result = await database.mobileIntake.findFirst({ where: { intakeId, ...profileChangeScope(staff) }, select: {
+    ...intakeDetailsSelect, account: { select: { beneficiary: { select: profilePersonSelect } } },
+  } });
+  if (!result) throw new AppError(404, "MOBILE_INTAKE_NOT_FOUND", "Submission was not found.");
+  const { account: { beneficiary }, ...intake } = result;
+  const { changes, current } = intake.details;
+  const fields = Object.keys(changes);
+  const official = profileValues(beneficiary, fields);
+  const barangays = changes.barangayId ? await database.barangay.findMany({
+    where: { barangayId: { in: [...new Set([changes.barangayId, current.barangayId, official.barangayId])] } },
+    select: { barangayId: true, barangayName: true, city: true },
+  }) : [];
+  return { ...intakeToResponse(intake, true), beneficiary: { ...profileValues(beneficiary, ["firstName", "middleName", "lastName"]),
+    beneficiaryId: beneficiary.beneficiaryId, barangayId: beneficiary.barangayId }, official, barangays,
+    review: { canApprove: canApproveProfileChange(staff, changes), staleFields: fields.filter(field => official[field] !== current[field]),
+      openPickups: await countOpenPickups(database, beneficiary, changes) } };
+}
+
+export async function reviewProfileChange(intakeId, staff, input, ipAddress) {
+  try {
+    return await prisma.$transaction(async tx => {
+      const request = await getProfileChangeReview(intakeId, staff, tx);
+      if (request.status !== "SUBMITTED" || request.revision !== input.revision) throw conflict();
+      const { beneficiaryId } = request.beneficiary;
+      const { changes } = request.details;
+      if (input.decision === "APPROVE") {
+        if (!request.review.canApprove) throw new AppError(403, "PROFILE_CHANGE_ADMIN_REQUIRED", "A System Administrator must approve name, birth date and barangay changes.");
+        if (request.review.staleFields.length) {
+          throw new AppError(409, "PROFILE_CHANGE_RECORD_UPDATED", "The official record changed. Return this request so the beneficiary can confirm the changes again.");
+        }
+        if (request.review.openPickups && !input.acknowledgeOpenPickups) {
+          throw new AppError(409, "PROFILE_CHANGE_OPEN_PICKUPS", "Review the beneficiary’s open pickups in the previous barangay before approving this move.",
+            { openPickups: request.review.openPickups });
+        }
+        const current = await tx.beneficiary.findUniqueOrThrow({ where: { beneficiaryId }, select: profilePersonSelect });
+        const updates = { ...changes, ...(changes.birthDate && { birthDate: new Date(`${changes.birthDate}T00:00:00.000Z`) }) };
+        if (changes.barangayId) await ensureActiveBarangay(changes.barangayId, tx);
+        if (changesIdentity(changes) || changes.barangayId) await assertNoPotentialDuplicateBeneficiary({ ...current, ...updates }, tx);
+        const evidence = await tx.mobileIntake.findUniqueOrThrow({ where: { intakeId }, select: { files: true } });
+        await tx.beneficiary.update({ where: { beneficiaryId }, data: updates });
+        await attachIntakeFiles(tx, evidence, beneficiaryId);
+      }
+      const action = { APPROVE: "APPROVED", RETURN: "RETURNED", REJECT: "REJECTED" }[input.decision];
+      const status = { APPROVE: "COMPLETED", RETURN: "CORRECTION", REJECT: "REJECTED" }[input.decision];
+      await finishIntake(tx, request, status, input.note ? { note: input.note, targets: input.targets ?? [] } : {});
+      await tx.auditLog.create({ data: { userId: staff.userId, ipAddress,
+        action: input.decision === "APPROVE" ? profileChangeApproval : `BENEFICIARY_PROFILE_CHANGE_${action}`,
+        entityAffected: "BENEFICIARY", recordId: beneficiaryId,
+        details: { intakeId, ...(input.decision === "APPROVE" ? { before: request.official, after: changes,
+          acknowledgedOpenPickups: request.review.openPickups } : { note: input.note, targets: input.targets ?? [] }) } } });
+      return { status, beneficiaryId, notificationType: `PROFILE_CHANGE_${action}` };
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error.code === "P2034") throw conflict();
+    throw error;
+  }
+}
+
 export async function finishIntake(tx, intake, status, correction = {}, referralId, details) {
   if (status === "CORRECTION") {
-    const allowedTargets = new Set([...Object.keys(intake.details), ...intake.files.map(file => file.fileId)]);
+    const allowedTargets = new Set([...Object.keys(intake.kind === profileChangeKind ? intake.details.changes : intake.details), ...intake.files.map(file => file.fileId)]);
     if (intake.kind === "REGISTRATION") allowedTargets.add("selfie");
     if (correction.targets.some(target => !allowedTargets.has(target))) {
       throw new AppError(400, "INVALID_CORRECTION_TARGET", "Choose the fields or files on this submission.");
