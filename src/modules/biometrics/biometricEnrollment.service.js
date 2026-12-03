@@ -42,6 +42,90 @@ export async function activeBiometricConsentOrThrow(beneficiaryId, consentId, da
   return consent;
 }
 
+// The caller holds the enrollment lock when saving a processed capture.
+export async function recordBiometricEnrollment(tx, { beneficiaryId, consentId, requireExistingProfile = false, actor, ipAddress, processing }) {
+  const audit = actor.userId ? { userId: actor.userId } : { actorType: "BENEFICIARY" };
+  const selfEnrolled = !actor.userId;
+  const now = new Date();
+  const currentConsent = await activeBiometricConsentOrThrow(beneficiaryId, consentId, tx);
+  const existing = await tx.biometricData.findUnique({
+    where: { beneficiaryId },
+    select: { biometricId: true, dataStatus: true },
+  });
+  if (requireExistingProfile && !existing) {
+    throw new AppError(404, "BIOMETRIC_PROFILE_NOT_FOUND", "No biometric profile exists to re-enroll.");
+  }
+  if (!requireExistingProfile && existing) {
+    throw new AppError(409, "BIOMETRIC_PROFILE_ALREADY_EXISTS", "Use the re-enrollment endpoint to replace an existing profile.");
+  }
+  if (["PENDING_DUPLICATE_REVIEW", "DUPLICATE_BLOCKED"].includes(existing?.dataStatus)) {
+    throw new AppError(
+      409,
+      "BIOMETRIC_DUPLICATE_REVIEW_UNRESOLVED",
+      "This biometric profile has an unresolved duplicate decision and cannot be replaced.",
+    );
+  }
+
+  const comparisonProfiles = await tx.biometricData.findMany({
+    where: duplicateScanWhere(beneficiaryId, processing.model, now),
+    select: { biometricId: true, beneficiaryId: true, consentId: true, faceEmbedding: true },
+  });
+  const duplicate = findBiometricDuplicateMatch(processing.embedding, comparisonProfiles);
+  const profileData = {
+    enrolledById: actor.userId ?? null,
+    selfEnrolled,
+    consentId: currentConsent.consentId,
+    faceEmbedding: encryptBiometricTemplate(processing.embedding, beneficiaryId, currentConsent.consentId),
+    insightfaceModel: processing.model,
+    dataStatus: duplicate ? "PENDING_DUPLICATE_REVIEW" : "ACTIVE",
+    livenessScore: processing.livenessScore,
+    livenessPassed: true,
+    verificationCount: 0,
+    lastVerifiedAt: null,
+  };
+  const profile = existing
+    ? await tx.biometricData.update({ where: { biometricId: existing.biometricId }, data: profileData, select: { biometricId: true } })
+    : await tx.biometricData.create({ data: { beneficiaryId, ...profileData }, select: { biometricId: true } });
+  const duplicateCase = duplicate
+    ? await tx.biometricDuplicateCase.create({
+        data: {
+          candidateBeneficiaryId: beneficiaryId,
+          matchedBeneficiaryId: duplicate.profile.beneficiaryId,
+          candidateBiometricId: profile.biometricId,
+          matchedBiometricId: duplicate.profile.biometricId,
+          matchScore: duplicate.matchScore,
+          matchThreshold: env.biometricMatchThreshold,
+          detectedAt: now,
+        },
+        select: { duplicateCaseId: true, status: true, detectedAt: true },
+      })
+    : null;
+  await tx.auditLog.create({
+    data: {
+      ...audit,
+      action: duplicate
+        ? "BIOMETRIC_POSSIBLE_DUPLICATE_FLAGGED"
+        : existing ? "BIOMETRIC_PROFILE_REENROLLED" : "BIOMETRIC_PROFILE_ENROLLED",
+      entityAffected: duplicate ? "BIOMETRIC_DUPLICATE_CASE" : "BIOMETRIC_DATA",
+      recordId: duplicateCase?.duplicateCaseId ?? profile.biometricId,
+      ipAddress,
+      details: {
+        beneficiaryId,
+        consentId: currentConsent.consentId,
+        biometricId: profile.biometricId,
+        possibleDuplicate: Boolean(duplicate),
+        model: processing.model,
+        processor: processing.processor,
+        livenessPassed: true,
+        rawCaptureStored: false,
+        templateEncrypted: true,
+        selfEnrolled,
+      },
+    },
+  });
+  return { biometricId: profile.biometricId, duplicateCase };
+}
+
 /**
  * Saves a face profile for one beneficiary, the same way for staff and for the beneficiary's own phone, so face
  * verification at claiming matches the one profile whoever captured it. The capture is checked for liveness by the
@@ -107,90 +191,12 @@ export async function saveBiometricEnrollment({ beneficiaryId, consentId, file, 
       }
     }
 
-    const encryptedTemplate = encryptBiometricTemplate(processing.embedding, beneficiaryId, consent.consentId);
     let enrollment;
     try {
       enrollment = await prisma.$transaction(async (tx) => {
         await validateInTransaction?.(tx);
         await acquireBiometricEnrollmentLock(tx);
-        const now = new Date();
-        const currentConsent = await activeBiometricConsentOrThrow(beneficiaryId, consent.consentId, tx);
-        const existing = await tx.biometricData.findUnique({
-          where: { beneficiaryId },
-          select: { biometricId: true, dataStatus: true },
-        });
-        if (requireExistingProfile && !existing) {
-          throw new AppError(404, "BIOMETRIC_PROFILE_NOT_FOUND", "No biometric profile exists to re-enroll.");
-        }
-        if (!requireExistingProfile && existing) {
-          throw new AppError(409, "BIOMETRIC_PROFILE_ALREADY_EXISTS", "Use the re-enrollment endpoint to replace an existing profile.");
-        }
-        if (["PENDING_DUPLICATE_REVIEW", "DUPLICATE_BLOCKED"].includes(existing?.dataStatus)) {
-          throw new AppError(
-            409,
-            "BIOMETRIC_DUPLICATE_REVIEW_UNRESOLVED",
-            "This biometric profile has an unresolved duplicate decision and cannot be replaced.",
-          );
-        }
-
-        const comparisonProfiles = await tx.biometricData.findMany({
-          where: duplicateScanWhere(beneficiaryId, processing.model, now),
-          select: { biometricId: true, beneficiaryId: true, consentId: true, faceEmbedding: true },
-        });
-        const duplicate = findBiometricDuplicateMatch(processing.embedding, comparisonProfiles);
-        const profileData = {
-          enrolledById: actor.userId ?? null,
-          selfEnrolled,
-          consentId: currentConsent.consentId,
-          faceEmbedding: encryptedTemplate,
-          insightfaceModel: processing.model,
-          dataStatus: duplicate ? "PENDING_DUPLICATE_REVIEW" : "ACTIVE",
-          livenessScore: processing.livenessScore,
-          livenessPassed: true,
-          verificationCount: 0,
-          lastVerifiedAt: null,
-        };
-        const profile = existing
-          ? await tx.biometricData.update({ where: { biometricId: existing.biometricId }, data: profileData, select: { biometricId: true } })
-          : await tx.biometricData.create({ data: { beneficiaryId, ...profileData }, select: { biometricId: true } });
-        const duplicateCase = duplicate
-          ? await tx.biometricDuplicateCase.create({
-              data: {
-                candidateBeneficiaryId: beneficiaryId,
-                matchedBeneficiaryId: duplicate.profile.beneficiaryId,
-                candidateBiometricId: profile.biometricId,
-                matchedBiometricId: duplicate.profile.biometricId,
-                matchScore: duplicate.matchScore,
-                matchThreshold: env.biometricMatchThreshold,
-                detectedAt: now,
-              },
-              select: { duplicateCaseId: true, status: true, detectedAt: true },
-            })
-          : null;
-        await tx.auditLog.create({
-          data: {
-            ...audit,
-            action: duplicate
-              ? "BIOMETRIC_POSSIBLE_DUPLICATE_FLAGGED"
-              : existing ? "BIOMETRIC_PROFILE_REENROLLED" : "BIOMETRIC_PROFILE_ENROLLED",
-            entityAffected: duplicate ? "BIOMETRIC_DUPLICATE_CASE" : "BIOMETRIC_DATA",
-            recordId: duplicateCase?.duplicateCaseId ?? profile.biometricId,
-            ipAddress,
-            details: {
-              beneficiaryId,
-              consentId: currentConsent.consentId,
-              biometricId: profile.biometricId,
-              possibleDuplicate: Boolean(duplicate),
-              model: processing.model,
-              processor: processing.processor,
-              livenessPassed: true,
-              rawCaptureStored: false,
-              templateEncrypted: true,
-              selfEnrolled,
-            },
-          },
-        });
-        return { biometricId: profile.biometricId, duplicateCase };
+        return recordBiometricEnrollment(tx, { beneficiaryId, consentId: consent.consentId, requireExistingProfile, actor, ipAddress, processing });
       }, { isolationLevel: "Serializable" });
     } catch (error) {
       if (error.code === "P2034") {

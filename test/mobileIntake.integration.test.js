@@ -47,6 +47,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   env.biometricProcessorMode = "REMOTE";
   env.biometricServiceUrl = "https://fixture.invalid";
   const embedding = [1, ...Array(511).fill(0)];
+  let captureEmbedding = embedding;
   const antiSpoofChecks = [];
   const transport = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -54,7 +55,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const antiSpoofing = options.body.get("anti_spoofing");
     antiSpoofChecks.push(antiSpoofing);
     assert.equal(options.body.get("max_faces"), antiSpoofing === null ? "1" : "2");
-    const primary = { embedding, facial_area: { w: 90, h: 120 }, is_real: true };
+    const primary = { embedding: captureEmbedding, facial_area: { w: 90, h: 120 }, is_real: true };
     const ghost = { embedding: [0, 1, ...Array(510).fill(0)], facial_area: { w: 20, h: 25 } };
     return Response.json({ results: antiSpoofing === null ? [ghost, primary] : [primary] });
   });
@@ -122,7 +123,9 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await request(applicationPath, mobile, { programId })).error.code, "LINK_REQUIRED");
   assert.equal((await request(referralListPath, mobile)).error.code, "LINK_REQUIRED");
   assert.equal((await request(referralListPath + "/" + randomUUID() + "/letter.pdf", mobile)).error.code, "LINK_REQUIRED");
-  const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }, { documentType: "BIRTH_CERTIFICATE" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true };
+  const pickupFace = { consentGiven: true, consentVersion: "v1.0" };
+  assert.ok((await request("/mobile/beneficiaries/me", mobile)).data.serverFeatures.includes("registration_face_enrollment"));
+  const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }, { documentType: "BIRTH_CERTIFICATE" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true, pickupFace };
   const submitted = await submit(intakeInput);
   assert.equal(submitted.status, 200, JSON.stringify(submitted.error));
   const { intakeId, files } = submitted.data.intake;
@@ -133,6 +136,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(await prisma.enrollment.count(), 0);
   assert.equal(submitted.data.intake.details.program.programId, programId);
   assert.equal((await submit(intakeInput)).data.intake.revision, 1);
+  assert.equal((await submit({ ...intakeInput, pickupFace: { ...pickupFace, consentGiven: false } })).status, 409);
   assert.equal((await request("/mobile-account-requests/summary", facilitator.token)).data.pendingCount, 1);
   const notices = (await request("/staff-notifications", facilitator.token)).data;
   assert.equal(notices.unreadCount, 1);
@@ -194,6 +198,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.ok(photoId.reviewedAt);
   assert.equal(officialFiles.find(file => file.documentType === "BIRTH_CERTIFICATE").reviewStatus, "SUBMITTED");
   assert.equal(await prisma.biometricConsent.count({ where: { beneficiaryId } }), 1);
+  assert.equal((await prisma.biometricData.findUniqueOrThrow({ where: { beneficiaryId } })).selfEnrolled, false);
   const automaticLink = await prisma.auditLog.findFirstOrThrow({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: waiting.accountId } });
   assert.equal(automaticLink.details.identityAutoApproved, true);
   assert.equal(automaticLink.details.faceCheckSource, "EXISTING_FACE");
@@ -524,7 +529,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   });
   const matchedToken = matchedLogin.data.accessToken;
   const matchedIntake = (await submit({ ...intakeInput, details: matchedPerson,
-    documents: [{ documentType: "PWD_ID" }, { documentType: "VALID_ID" }] }, matchedToken)).data.intake;
+    pickupFace: { ...pickupFace, consentGiven: false }, documents: [{ documentType: "PWD_ID" }, { documentType: "VALID_ID" }] }, matchedToken)).data.intake;
   const matchedAccountPath = `/mobile-account-requests/${matchedIntake.intakeId}`;
   const matchedAccount = (await request(matchedAccountPath, facilitator.token)).data.account;
   const faceReview = await request(`/mobile-account-requests/intakes/${matchedIntake.intakeId}/face-check`,
@@ -536,11 +541,68 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const matchedId = registered.data.account.beneficiaryId;
   assert.equal((await request("/mobile/beneficiaries/me", matchedToken)).data.identityStatus, "APPROVED");
   assert.equal(await prisma.biometricConsent.count({ where: { beneficiaryId: matchedId } }), 0);
+  assert.equal(await prisma.biometricData.count({ where: { beneficiaryId: matchedId } }), 0);
   const matchedPhoto = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId: matchedId, documentType: "PWD_ID" } });
   assert.equal(matchedPhoto.reviewStatus, "ACCEPTED");
   assert.equal(matchedPhoto.reviewedById, facilitator.user.userId);
   const supplementaryDocument = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId: matchedId, documentType: "VALID_ID" } });
   assert.equal(supplementaryDocument.reviewStatus, "SUBMITTED");
+  await t.test("optional pickup face setup reuses the matched registration capture and preserves duplicate review and expiry", async () => {
+    captureEmbedding = Array(512).fill(0);
+    captureEmbedding[2] = 1;
+    try {
+      for (const [index, expected] of ["ENROLLED", "PENDING_DUPLICATE_REVIEW", null].entries()) {
+        const applicant = { ...person, firstName: ["Tala", "Mira", "Alon"][index], lastName: "Pickup Fixture" };
+        const phone = "+63917000005" + index;
+        const signup = await request("/mobile/auth/register", null, { ...applicant, contactNumber: phone });
+        const login = await request("/mobile/auth/otp/verify", null, {
+          contactNumber: phone, purpose: "register", code: signup.data.developmentOtp,
+        });
+        const token = login.data.accessToken;
+        const submission = await submit({ ...intakeInput, details: applicant, pickupFace }, token);
+        assert.equal(submission.status, 200, JSON.stringify(submission.error));
+        const intake = submission.data.intake;
+        const accountPath = "/mobile-account-requests/" + intake.intakeId;
+        const account = (await request(accountPath, facilitator.token)).data.account;
+        const face = await request("/mobile-account-requests/intakes/" + intake.intakeId + "/face-check", facilitator.token, { revision: intake.revision });
+        assert.equal(face.data?.result, "MATCHED", JSON.stringify(face.error));
+        assert.equal(await prisma.biometricData.count({ where: { beneficiary: { firstName: applicant.firstName, lastName: applicant.lastName } } }), 0);
+        if (!expected) await prisma.mobileIntake.update({ where: { intakeId: intake.intakeId }, data: { selfieExpiresAt: new Date(Date.now() - 1_000) } });
+        const checksBeforeLink = antiSpoofChecks.length;
+        const result = await request(accountPath + "/decision", facilitator.token, { ...staffVerification, beneficiary: applicant,
+          decision: "REGISTER_AND_LINK", revision: account.revision, intakeRevision: face.data.revision });
+        assert.equal(result.status, 200, JSON.stringify(result.error));
+        assert.equal(antiSpoofChecks.length, checksBeforeLink);
+        const id = result.data.account.beneficiaryId;
+        const savedIntake = await prisma.mobileIntake.findUniqueOrThrow({ where: { intakeId: intake.intakeId } });
+        assert.equal(savedIntake.selfie, null);
+        assert.equal(savedIntake.selfieExpiresAt, null);
+        assert.equal((await request("/mobile/beneficiaries/me", token)).data.isVerified, true);
+        const web = (await request("/beneficiaries/" + id + "/biometrics/mobile-face", facilitator.token)).data.pickupProfile;
+        const phoneProfile = (await request("/mobile/beneficiaries/me/biometrics", token)).data.profile;
+        assert.equal(web.status, expected ?? "NOT_ENROLLED");
+        assert.equal(phoneProfile?.status ?? null, expected?.toLowerCase() ?? null);
+        const consent = await prisma.biometricConsent.findFirst({ where: { beneficiaryId: id } });
+        if (!expected) {
+          assert.equal(consent, null);
+          continue;
+        }
+        assert.equal(web.source, "MOBILE");
+        assert.equal(phoneProfile.selfEnrolled, true);
+        const staffStatus = (await request("/beneficiaries/" + id + "/biometrics/status", facilitator.token)).data.biometricProfile;
+        assert.equal(staffStatus.biometricId, phoneProfile.id);
+        assert.equal(staffStatus.biometricStatus, expected);
+        assert.equal(Object.hasOwn(staffStatus, "faceEmbedding"), false);
+        assert.equal(phoneProfile.consentId, consent.consentId);
+        assert.equal(consent.recordedByBeneficiaryId, id);
+        assert.equal(consent.consentGiven, true);
+        assert.equal(consent.consentedAt.toISOString(), intake.submittedAt);
+        assert.equal(await prisma.biometricDuplicateCase.count({ where: { candidateBeneficiaryId: id } }), index);
+      }
+    } finally {
+      captureEmbedding = embedding;
+    }
+  });
   {
     // A face-matched account linked before identities were approved at linking, whose later selfie failed:
     // the catch-up script approves it from the link evidence, once.

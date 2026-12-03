@@ -19,7 +19,7 @@ import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.
 import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
 import { createBeneficiarySchema } from "./beneficiary.schemas.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
-import { approveIdentityAtLink, assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
+import { approveIdentityAtLink, assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, enrollPickupFaceAtLink, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
 import { DELETED_MOBILE_LOGIN_ISSUER, lockMobileAccount } from "../mobile/mobile.service.js";
 import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
 
@@ -306,7 +306,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
         ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } },
-        intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true } },
+        intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true, submittedAt: true } },
       } });
       if (!existing) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
       if (existing.status !== "PENDING" || existing.revision !== revision) throw conflict();
@@ -357,11 +357,14 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       const completion = intake && linking ? await completeRegistrationIntake(tx, intake, beneficiaryId) : null;
       const identityApproved = Boolean(completion) && await approveIdentityAtLink(tx, {
         accountId, intake, photoIdDocumentId: completion.photoIdDocumentId, staffUserId: req.auth.userId, inPerson });
+      const pickupFaceStatus = identityApproved && !inPerson && await enrollPickupFaceAtLink(tx, intake, beneficiaryId, ipAddress);
+      if (completion) await finishIntake(tx, intake, "COMPLETED", {}, undefined, completion.details);
       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
       await tx.auditLog.create({ data: {
         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
           ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }),
+          ...(pickupFaceStatus && { pickupFaceStatus }),
           ...(identityApproved && { identityAutoApproved: true, identityDocumentId: completion.photoIdDocumentId,
             ...(inPerson ? { identityCheck: "IN_PERSON" } : { faceCheckSource: intake.faceCheck.source }) }) },
       } });

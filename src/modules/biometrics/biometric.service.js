@@ -417,7 +417,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   }
 }
 
-export async function compareIdentityPortrait(document, selfie) {
+export async function compareIdentityPortrait(document, selfie, onMatch) {
   if (env.biometricProcessorMode !== "REMOTE") {
     throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable. Contact staff or try again later.");
   }
@@ -430,7 +430,7 @@ export async function compareIdentityPortrait(document, selfie) {
   }
   if (!reference) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "Upload a clear ID with one visible portrait.");
   try {
-    return await processBiometricVerification(selfie, reference);
+    return await processBiometricVerification(selfie, reference, onMatch);
   } finally { reference.fill(0); }
 }
 
@@ -459,31 +459,24 @@ export async function processBiometricEnrollment(file) {
   };
 }
 
-export async function processBiometricVerification(file, referenceEmbedding) {
-  const detectedType = assertValidBiometricCapture(file);
-  if (env.biometricProcessorMode === "SIMULATED") {
-    const livenessScore = simulatedLiveness(file.buffer);
-    const matchScore = cosineSimilarity(simulatedEmbedding(file.buffer), referenceEmbedding);
+export async function processBiometricVerification(file, referenceEmbedding, onMatch) {
+  const processing = await processBiometricEnrollment(file);
+  const { embedding, livenessScore, livenessPassed, processor, simulated } = processing;
+  try {
+    const matchScore = embedding ? validateScore(cosineSimilarity(embedding, referenceEmbedding), "matchScore") : 0;
+    const matchPassed = Boolean(embedding) && matchScore >= env.biometricMatchThreshold;
+    if (!simulated && livenessPassed && matchPassed) onMatch?.(processing);
     return {
       livenessScore,
-      livenessPassed: livenessScore >= env.biometricLivenessThreshold,
+      livenessPassed,
       matchScore,
-      matchPassed: matchScore >= env.biometricMatchThreshold,
-      processor: "SIMULATED_LOCAL",
-      simulated: true,
+      matchPassed,
+      processor,
+      simulated,
     };
+  } finally {
+    embedding?.fill(0);
   }
-  const embedding = await remoteRepresentation({ ...file, detectedType });
-  const livenessScore = embedding ? 1 : 0;
-  const matchScore = embedding ? validateScore(cosineSimilarity(embedding, referenceEmbedding), "matchScore") : 0;
-  return {
-    livenessScore,
-    livenessPassed: Boolean(embedding) && livenessScore >= env.biometricLivenessThreshold,
-    matchScore,
-    matchPassed: Boolean(embedding) && matchScore >= env.biometricMatchThreshold,
-    processor: DEEPFACE_PROCESSOR,
-    simulated: false,
-  };
 }
 
 export const biometricProcessingDisclosure = Object.freeze({

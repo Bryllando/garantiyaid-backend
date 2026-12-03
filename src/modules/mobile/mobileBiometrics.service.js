@@ -9,7 +9,7 @@ const consentSelect = { consentId: true, consentVersion: true, consentGiven: tru
   revokedAt: true, retentionUntil: true, recordedByBeneficiaryId: true };
 const consentWhere = beneficiaryId => ({ beneficiaryId });
 const consentOrder = [{ createdAt: "desc" }, { consentId: "desc" }];
-function policy(now = new Date()) {
+export function mobileBiometricPolicy(now = new Date()) {
   const until = new Date(now);
   until.setUTCFullYear(until.getUTCFullYear() + 1); // Match the staff consent form's one-year default.
   return { version: CONSENT_VERSION, retentionUntil: until.toISOString() };
@@ -26,7 +26,7 @@ async function readStatus(session, database) {
   ]);
   const active = consent && consentEffectiveStatus(consent) === "ACTIVE";
   const profileStatus = biometricProfileStatus(profile);
-  return { enrollmentMethod: "staff_assisted", processorMode: env.biometricProcessorMode.toLowerCase(), policy: policy(),
+  return { enrollmentMethod: "staff_assisted", processorMode: env.biometricProcessorMode.toLowerCase(), policy: mobileBiometricPolicy(),
     // The beneficiary may also register their own face from the app once the Admin approved their identity.
     selfEnrollment: selfEnrollmentAvailability(session.account),
     consent: consent ? { id: consent.consentId, version: consent.consentVersion,
@@ -69,7 +69,7 @@ async function changeConsent(session, change) {
 export function giveMobileBiometricConsent(session, input) {
   const beneficiaryId = session.account.beneficiaryId;
   const until = new Date(input.retentionUntil);
-  if (input.consentVersion !== CONSENT_VERSION || until <= new Date() || until > new Date(policy().retentionUntil)) {
+  if (input.consentVersion !== CONSENT_VERSION || until <= new Date() || until > new Date(mobileBiometricPolicy().retentionUntil)) {
     throw new AppError(409, "BIOMETRIC_POLICY_CHANGED", "Review the current consent notice and retention date before continuing.");
   }
   return changeConsent(session, async tx => {

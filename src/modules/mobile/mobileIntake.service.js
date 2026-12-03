@@ -9,7 +9,8 @@ import { createBeneficiarySchema } from "../beneficiaries/beneficiary.schemas.js
 import { beneficiaryAccessScope } from "../beneficiaries/beneficiary.policy.js";
 import { createBurialSchema } from "../burial/burial.schemas.js";
 import { assertBurialActionRole, assertBurialTransition, getBurial } from "../burial/burial.service.js";
-import { biometricProfileInternalSelect, biometricProfileStatus, compareIdentityPortrait, decryptBiometricTemplate, processBiometricVerification } from "../biometrics/biometric.service.js";
+import { acquireBiometricEnrollmentLock, biometricProfileInternalSelect, biometricProfileStatus, compareIdentityPortrait, consentEffectiveStatus, decryptBiometricTemplate, processBiometricVerification } from "../biometrics/biometric.service.js";
+import { recordBiometricEnrollment } from "../biometrics/biometricEnrollment.service.js";
 import { prepareUploadedDocument, removeUploadedFile } from "../documents/beneficiaryDocument.controller.js";
 import { detectAllowedDocumentMimeType } from "../documents/beneficiaryDocument.file.js";
 import { beneficiaryDocumentMetadataSchema } from "../documents/beneficiaryDocument.schemas.js";
@@ -17,6 +18,7 @@ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument
 import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { assertMobileBeneficiaryAccess, DELETED_MOBILE_LOGIN_ISSUER, lockMobileSession } from "./mobile.service.js";
 import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
+import { mobileBiometricPolicy } from "./mobileBiometrics.service.js";
 import { burialTrackingSelect, letterAvailable } from "../burial/burialApplicant.service.js";
 
 const day = 24 * 60 * 60 * 1000;
@@ -30,7 +32,9 @@ const burialDetails = createBurialSchema.pick({ deceasedName: true, deathDate: t
 const receiptOffice = createBurialSchema.pick({ receivingOffice: true, receivingAddress: true, sendingOffice: true, signatoryName: true, signatoryPosition: true });
 const intakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("REGISTRATION"), revision: revision.optional(), details: createBeneficiarySchema,
-    programId: z.uuid().optional(), documents, photoIdIndex: z.int().min(0).max(5), consentVersion: z.literal("mobile-intake-selfie-v1"), consentGiven: z.literal(true) }).strict(),
+    programId: z.uuid().optional(), documents, photoIdIndex: z.int().min(0).max(5), consentVersion: z.literal("mobile-intake-selfie-v1"), consentGiven: z.literal(true),
+    pickupFace: z.object({ consentGiven: z.boolean(), consentVersion: z.literal(mobileBiometricPolicy().version) }).strict().optional(),
+  }).strict(),
   z.object({ kind: z.literal("BURIAL"), intakeId: z.uuid(), revision: revision.optional(), details: burialDetails, documents }).strict(),
 ]);
 export const intakeCorrectionSchema = z.object({ note: z.string().trim().min(5).max(2000), targets: z.array(z.string().trim().min(1).max(100)).max(20).default([]) }).strict();
@@ -94,6 +98,7 @@ export async function submitMobileIntake(session, raw, uploads) {
     let selfie, selfieExpiresAt, faceCheck;
     let selfieHash;
     if (registration) {
+      if (input.pickupFace) details.pickupFace = input.pickupFace;
       const id = files.find(file => file.isPhotoId);
       if (!photoIdTypes.includes(id?.documentType) || !imageTypes.includes(id?.mimeType)) {
         throw new AppError(400, "ID_IMAGE_REQUIRED", "Choose a JPEG or PNG image of the portrait side of your photo ID.");
@@ -151,7 +156,8 @@ export async function submitMobileIntake(session, raw, uploads) {
         deduplicationKey: `mobile-intake:${intakeId}:${intake.revision}`,
       }, tx));
       await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_INTAKE_SUBMITTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
-        details: { intakeId, kind: input.kind, revision: intake.revision, ...(registration ? { consentVersion: input.consentVersion } : {}) } } });
+        details: { intakeId, kind: input.kind, revision: intake.revision, ...(registration ? { consentVersion: input.consentVersion } : {}),
+          ...(input.pickupFace && { pickupFace: input.pickupFace }) } } });
       return { intake, notifications, saved: true, previousFiles: existing?.files ?? [] };
     }, { isolationLevel: "Serializable" });
     retained = Boolean(outcome.saved);
@@ -208,7 +214,7 @@ export async function compareIntakeFace(intakeId, staff, input) {
   }
   const profile = await trustedProfile(prisma, beneficiaryId);
   const selfie = readIntakeSelfie(intake);
-  let result, failureReason, portrait, embedding;
+  let result, failureReason, portrait, embedding, stagedSelfie;
   try {
     let comparison;
     if (profile) {
@@ -218,7 +224,14 @@ export async function compareIntakeFace(intakeId, staff, input) {
       const identity = intake.files.find(file => file.isPhotoId);
       if (!identity) throw new AppError(422, "ID_PORTRAIT_UNREADABLE", "A photo ID is required for the face check.");
       portrait = await readFile(resolveBeneficiaryDocumentPath(identity.filePath));
-      comparison = await compareIdentityPortrait({ buffer: portrait }, selfie);
+      const preparePickupFace = intake.details.pickupFace?.consentGiven ? processing => {
+        // The prepared template expires and is deleted with this encrypted selfie.
+        stagedSelfie = encryptImportHandoff({
+          mimeType: selfie.mimeType, data: selfie.buffer.toString("base64"),
+          pickupEnrollment: { revision: expected + 1, processing },
+        }, context(intakeId));
+      } : undefined;
+      comparison = await compareIdentityPortrait({ buffer: portrait }, selfie, preparePickupFace);
     }
     if (comparison.simulated) throw new AppError(503, "REAL_FACE_SERVICE_REQUIRED", "Live identity matching is unavailable.");
     result = comparison.livenessPassed && comparison.matchPassed ? "MATCHED" : "MISMATCH";
@@ -234,7 +247,7 @@ export async function compareIntakeFace(intakeId, staff, input) {
   const faceCheck = { result, source: profile ? "EXISTING_FACE" : "PHOTO_ID", beneficiaryId: beneficiaryId ?? null, reference: referenceHash(profile),
     ...(failureReason ? { failureReason } : {}) };
   const updated = await prisma.mobileIntake.updateMany({ where: { intakeId, ...intakeStaffScope(staff), status: "SUBMITTED", revision: expected },
-    data: { faceCheck, revision: { increment: 1 } } });
+    data: { faceCheck, revision: { increment: 1 }, ...(stagedSelfie && { selfie: stagedSelfie }) } });
   if (updated.count !== 1) throw conflict();
   return { result, source: faceCheck.source, beneficiaryId: faceCheck.beneficiaryId, failureReason, revision: expected + 1 };
 }
@@ -290,8 +303,46 @@ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
     }
     details = { ...intake.details, program: { ...program, application } };
   }
-  await finishIntake(tx, intake, "COMPLETED", {}, undefined, details);
-  return { registrationProgram: details?.program ?? null, notifications, photoIdDocumentId };
+  return { details, registrationProgram: details?.program ?? null, notifications, photoIdDocumentId };
+}
+
+export async function enrollPickupFaceAtLink(tx, intake, beneficiaryId, ipAddress) {
+  const choice = intake.details.pickupFace;
+  if (!choice?.consentGiven || intake.faceCheck?.source !== "PHOTO_ID" || intake.faceCheck.result !== "MATCHED") return null;
+  const policy = mobileBiometricPolicy(intake.submittedAt);
+  if (choice.consentVersion !== policy.version) return null;
+
+  const capture = await tx.mobileIntake.findUnique({ where: { intakeId: intake.intakeId },
+    select: { selfie: true, selfieExpiresAt: true } });
+  if (!capture?.selfie || !capture.selfieExpiresAt || capture.selfieExpiresAt <= new Date()) return null;
+  let candidate;
+  try {
+    candidate = decryptImportHandoff(capture.selfie, context(intake.intakeId)).pickupEnrollment;
+  } catch {
+    return null;
+  }
+  const processing = candidate?.processing;
+  try {
+    if (candidate?.revision !== intake.revision || !processing?.livenessPassed || processing.simulated || !processing.embedding) return null;
+    await acquireBiometricEnrollmentLock(tx);
+    if (capture.selfieExpiresAt <= new Date()) return null;
+    if (await tx.biometricData.findUnique({ where: { beneficiaryId }, select: { biometricId: true } })) return null;
+    let consent = await tx.biometricConsent.findFirst({ where: { beneficiaryId },
+      orderBy: [{ createdAt: "desc" }, { consentId: "desc" }] });
+    if (consent && (consentEffectiveStatus(consent) !== "ACTIVE" || consent.consentVersion !== policy.version)) return null;
+    if (!consent) {
+      consent = await tx.biometricConsent.create({ data: { beneficiaryId, recordedByBeneficiaryId: beneficiaryId,
+        consentVersion: policy.version, consentGiven: true, consentedAt: intake.submittedAt, retentionUntil: new Date(policy.retentionUntil) } });
+      await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_BIOMETRIC_CONSENT_GIVEN",
+        entityAffected: "BIOMETRIC_CONSENT", recordId: consent.consentId, ipAddress,
+        details: { beneficiaryId, source: "MOBILE_REGISTRATION", intakeId: intake.intakeId, rawCaptureStored: false } } });
+    }
+    const enrollment = await recordBiometricEnrollment(tx, { beneficiaryId, consentId: consent.consentId, processing,
+      actor: { beneficiaryId }, ipAddress });
+    return enrollment.duplicateCase ? "PENDING_DUPLICATE_REVIEW" : "ENROLLED";
+  } finally {
+    processing?.embedding?.fill(0);
+  }
 }
 
 const portraitTypes = ["VALID_ID", "PWD_ID", "SENIOR_CITIZEN_ID"];
