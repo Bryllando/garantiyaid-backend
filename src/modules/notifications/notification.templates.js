@@ -90,6 +90,10 @@ export function renderNotificationTemplate(notificationType, context) {
   return message;
 }
 
+export function renderPhysicalReleaseSms({ amount, receiptNo }) {
+  return `GarantiyAid: You received ${compactText(amount, 150)}. Receipt ${receiptNo}.`;
+}
+
 export function renderReminderTemplate(messageTemplate, context) {
   const values = {
     beneficiary: beneficiaryName(context),

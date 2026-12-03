@@ -47,7 +47,8 @@ test("existing beneficiary → phone login → automatic identity approval → o
   }
   const admin = await staff("SYSTEM_ADMIN"), dswd = await staff("DSWD_STAFF");
   const person = { barangayId, firstName: "Maria", lastName: "Sample", address: "Sample address", birthDate: "1990-01-12" };
-  const { beneficiaryId } = await prisma.beneficiary.create({ data: { ...person, birthDate: new Date(person.birthDate), sex: "FEMALE" } });
+  const contactNumber = "+639" + String(randomInt(1e8, 1e9));
+  const { beneficiaryId } = await prisma.beneficiary.create({ data: { ...person, contactNumber, birthDate: new Date(person.birthDate), sex: "FEMALE" } });
   const before = await prisma.beneficiary.count();
   const program = await prisma.program.create({ data: { programName: "Test " + suffix, programCode: suffix, programType: "CASH_ASSISTANCE",
     grantAmount: 1000, budgetAmount: 10000, status: "ACTIVE", createdById: admin.id } });
@@ -67,7 +68,6 @@ test("existing beneficiary → phone login → automatic identity approval → o
   }
   const cash = await assignment(0, "SIMULATED_WALLET");
   const base = "/mobile/beneficiaries/me";
-  const contactNumber = "+639" + String(randomInt(1e8, 1e9));
   const registration = await ok("/mobile/auth/register", null, { ...person, contactNumber, sex: "female" });
   assert.equal(registration.beneficiary.isVerified, false);
   const { accessToken } = await ok("/mobile/auth/otp/verify", null, { contactNumber, code: registration.developmentOtp, purpose: "register" });
@@ -164,11 +164,23 @@ test("existing beneficiary → phone login → automatic identity approval → o
   const goodsScan = { token: goodsPass.claimCode };
   const goodsClaim = await ok(claimPath(goods) + "verify-qr", dswd.token, goodsScan, randomUUID());
   assert.equal(goodsClaim.walletTransactionCreated, false);
+  const releaseSms = { distributionId: goods, channel: "SMS", notificationType: "PHYSICAL_RELEASE_COMPLETED" };
+  assert.equal(await prisma.notification.count({ where: releaseSms }), 0);
   const facilitator = await staff("BARANGAY_FACILITATOR");
   const goodsPath = claimPath(goods) + goodsClaim.claim.claimId;
-  await ok(goodsPath + "/release", facilitator.token, { evidenceType: "OFFICIAL_RELEASE_LOG", evidenceReference: "QA handover",
-    beneficiaryAcknowledged: true, releasedQuantity: 1 }, randomUUID());
-  await ok(goodsPath + "/receipt", facilitator.token, {});
+  const handover = { beneficiaryAcknowledged: true, releasedQuantity: 1, notes: "Package received at the counter." };
+  const releaseKey = randomUUID();
+  const release = await ok(goodsPath + "/release", facilitator.token, handover, releaseKey);
+  assert.deepEqual(release.release.evidence, { type: null, reference: null, notes: handover.notes });
+  await ok(goodsPath + "/release", facilitator.token, handover, releaseKey);
+  const notices = await prisma.notification.findMany({ where: releaseSms });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].beneficiaryId, beneficiaryId);
+  assert.equal(notices[0].recipientMasked, "********" + contactNumber.slice(-4));
+  assert.equal(notices[0].status, "PENDING");
+  assert.equal(notices[0].message, `GarantiyAid: You received 1 pack of Test pack. Receipt ${release.receipt.receiptNo}.`);
+  const { receipt } = await ok(goodsPath + "/receipt", facilitator.token, {});
+  assert.deepEqual(receipt.snapshot.assistance.evidence, release.release.evidence);
   const goodsRecord = (await ok(base + "/wallet", accessToken)).claims.find(claim => claim.id === goodsClaim.claim.claimId);
   assert.equal(goodsRecord.package.quantity, 1);
   assert.ok(goodsRecord.receipt.number);

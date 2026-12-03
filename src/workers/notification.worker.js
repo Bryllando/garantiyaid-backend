@@ -3,7 +3,7 @@ import prisma from "../lib/prisma.js";
 import { env } from "../config/env.js";
 import { createRedisConnection, closeRedisConnection } from "../lib/redis.js";
 import { closeNotificationQueue, enqueueNotificationJobs, NOTIFICATION_JOB_NAME, STAFF_EMAIL_JOB_NAME } from "../queues/notification.queue.js";
-import { pendingDistributionOpeningNotices } from "../modules/notifications/notification.service.js";
+import { pendingAutomaticSmsNotices } from "../modules/notifications/notification.service.js";
 import { markExhaustedNotificationJob, processNotificationJob } from "./notification.processor.js";
 import { markExhaustedStaffEmailJob, processStaffEmailJob } from "./staffEmail.processor.js";
 import { closeNotificationRealtimePublisher } from "../realtime/notification.relay.js";
@@ -55,27 +55,27 @@ worker.on("error", (error) => {
 });
 
 let shuttingDown = false;
-let openingNoticeTimer;
+let automaticSmsTimer;
 
-// Opening notices are committed with the event, so Redis outages or API restarts cannot lose them.
-async function queueOpeningNotices() {
+// Database-backed notices survive API restarts and Redis downtime.
+async function queueAutomaticSmsNotices() {
   if (shuttingDown) return;
   try {
-    const notices = await pendingDistributionOpeningNotices();
+    const notices = await pendingAutomaticSmsNotices();
     if (!shuttingDown && notices.length) await enqueueNotificationJobs(notices);
   } catch (error) {
-    console.warn({ event: "OPENING_SMS_QUEUE_RETRY", errorName: error.name });
+    console.warn({ event: "AUTOMATIC_SMS_QUEUE_RETRY", errorName: error.name });
   } finally {
-    if (!shuttingDown) openingNoticeTimer = setTimeout(queueOpeningNotices, 5000);
+    if (!shuttingDown) automaticSmsTimer = setTimeout(queueAutomaticSmsNotices, 5000);
   }
 }
 
-worker.once("ready", () => { void queueOpeningNotices(); });
+worker.once("ready", () => { void queueAutomaticSmsNotices(); });
 
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  clearTimeout(openingNoticeTimer);
+  clearTimeout(automaticSmsTimer);
   console.log(`${signal} received. Closing notification worker.`);
   try {
     await worker.close();

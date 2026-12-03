@@ -34,6 +34,8 @@ import {
   notificationPublicSelect,
   notificationRowFromSchedule,
   notificationDeliveryContextHash,
+  pendingAutomaticSmsNotices,
+  recordPhysicalReleaseSms,
   scheduleNotificationPreviewHash,
   notificationScheduledFor,
   notificationToResponse,
@@ -724,6 +726,43 @@ test("worker atomically transitions PENDING to SENT and updates schedule notific
   assert.equal(JSON.stringify(state.audits).includes("09171234567"), false);
   assert.equal(lifecycleEvents[0][0], "notification.sent");
   assert.equal(lifecycleEvents[0][1].notificationId, notificationId);
+});
+
+test("automatic SMS dispatch confirms completed cash and goods handovers using the saved receipt", async () => {
+  const now = new Date("2099-08-21T01:00:00Z");
+  for (const [releaseMethod, amount] of [["PHYSICAL_CASH", "₱1000.00"], ["PHYSICAL_GOODS", "1 food pack"]]) {
+    const { database, state } = workerDatabase();
+    state.schedule.claim = { claimStatus: "VERIFIED" };
+    state.schedule.status = "CHECKED_IN";
+    database.schedule.findUniqueOrThrow = database.schedule.findUnique;
+    database.notification.createMany = async ({ data, skipDuplicates }) => {
+      assert.equal(skipDuplicates, true);
+      Object.assign(state.notification, data[0]);
+    };
+    database.notification.findMany = async ({ where }) => {
+      assert.deepEqual(where.notificationType.in, ["DISTRIBUTION_OPENED", "PHYSICAL_RELEASE_COMPLETED"]);
+      return where.notificationType.in.includes(state.notification.notificationType) ? [{ notificationId }] : [];
+    };
+    const details = { scheduleId, initiatedById: userId, now, amount, receiptNo: "GA-123" };
+    await assert.rejects(recordPhysicalReleaseSms(database, details), { code: "NOTIFICATION_LIFECYCLE_INVALID" });
+    state.schedule.claim = { claimStatus: "CLAIMED", releaseMethod, releasedAt: now };
+    await recordPhysicalReleaseSms(database, details);
+    const [job] = await pendingAutomaticSmsNotices(database, now);
+    state.schedule.distribution.status = "CLOSED";
+    let calls = 0;
+    const result = await processNotificationJob({ data: job, attemptsMade: 0 }, {
+      database, now, publishLifecycle: ignoreNotificationLifecycle,
+      provider: { send: async ({ recipient, message }) => {
+        calls++;
+        assert.equal(recipient, "09171234567");
+        assert.equal(message, `GarantiyAid: You received ${amount}. Receipt GA-123.`);
+        return { success: true, simulated: true, providerReference: "sim-release" };
+      } },
+    });
+    assert.equal(result.outcome, "SENT_SIMULATED");
+    assert.equal(calls, 1);
+    assert.equal(state.scheduleNotificationAt, null);
+  }
 });
 
 test("worker keeps one row during retry, uses exponential BullMQ attempts, then marks permanent failure", async () => {

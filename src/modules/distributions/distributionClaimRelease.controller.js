@@ -13,6 +13,7 @@ import {
 import { assertPhysicalReleaseAllowed } from "./distribution.policy.js";
 import { saveClaimReceipt } from "./distributionClaimAccountability.controller.js";
 import { generateTransactionReference } from "../wallets/wallet.service.js";
+import { recordPhysicalReleaseSms } from "../notifications/notification.service.js";
 import { pickupNotice } from "../notifications/pickupNotices.service.js";
 import {
   assertPhysicalClaimReleasable,
@@ -140,8 +141,8 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
           releaseMethod: currentDistribution.deliveryMode,
           releasedById: req.auth.userId,
           releasedAt: now,
-          releaseEvidenceType: evidence.evidenceType,
-          releaseEvidenceReference: evidence.evidenceReference,
+          releaseEvidenceType: evidence.evidenceType ?? null,
+          releaseEvidenceReference: evidence.evidenceReference ?? null,
           releaseNotes: evidence.notes ?? null,
           ...packageRecord,
           claimedAt: now,
@@ -182,8 +183,8 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
             beneficiaryId: releasedClaim.beneficiaryId,
             allocationId: releasedClaim.allocationId,
             releaseMethod: currentDistribution.deliveryMode,
-            evidenceType: evidence.evidenceType,
-            evidenceReference: evidence.evidenceReference,
+            evidenceType: releasedClaim.releaseEvidenceType,
+            evidenceReference: releasedClaim.releaseEvidenceReference,
             beneficiaryAcknowledged: true,
             ...packageRecord,
             releasedAt: now.toISOString(),
@@ -193,13 +194,18 @@ export const markPhysicalClaimReleased = asyncHandler(async (req, res) => {
         },
       });
 
-      const amount = cash ? `₱${claim.allocation.amount.toFixed(2)}` : `${packageRecord.releasedQuantity ?? ""} ${packageRecord.releasedPackageUnit ?? ""} ${packageRecord.releasedPackageName ?? "physical assistance"}`.trim();
+      const goods = packageRecord.releasedQuantity == null ? "physical assistance"
+        : `${packageRecord.releasedQuantity} ${packageRecord.releasedPackageUnit} of ${packageRecord.releasedPackageName}`;
+      const amount = cash ? `₱${claim.allocation.amount.toFixed(2)}` : goods;
       await tx.notification.createMany({ data: [pickupNotice({
         beneficiaryId: claim.beneficiaryId, distributionId, scheduleId: claim.scheduleId,
         initiatedById: req.auth.userId, type: cash ? "CASH_PICKUP_COMPLETED" : "ASSISTANCE_RELEASED",
         key: claimId, now, message: `${amount} handed over for ${claim.distribution.title}. Receipt ${receipt.receiptNo}.`,
         messageBs: `Nadawat ang ${amount} para sa ${claim.distribution.title}. Resibo ${receipt.receiptNo}.`,
       })], skipDuplicates: true });
+      await recordPhysicalReleaseSms(tx, {
+        scheduleId: claim.scheduleId, initiatedById: req.auth.userId, amount, receiptNo: receipt.receiptNo, now,
+      });
       const responseBody = releaseResponse(releasedClaim, receipt);
       await saveIdempotencyRecord({
         identity,

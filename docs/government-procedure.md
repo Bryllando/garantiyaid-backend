@@ -4,17 +4,17 @@ Prepared 5 November 2026 for the proposed Cebu City capstone scope. The partner 
 
 ## Recommended accountability model
 
-Use **package quantities plus a signed release-log reference**. They answer different questions:
+Record **package quantities, staff confirmation and a system receipt**. The office manages any supporting acknowledgment or accounting record required for its program.
 
 | Record | What it establishes |
 | --- | --- |
 | Event package | What each eligible beneficiary is scheduled to receive: a named item or standard package, whole-unit quantity and unit label. |
 | Claim handover | What staff recorded as handed over, by whom and when. The package name and unit are copied into the release record. |
-| Signed log / acknowledgment reference | Where to find the beneficiary's acknowledgment and the office's supporting evidence. Use a traceable entry, such as log identifier, page and row. |
-| System receipt | The original completed-claim snapshot, including the package and evidence reference. It does not replace whatever acknowledgment or accounting form the office requires. |
+| Supporting acknowledgment | The beneficiary's acknowledgment and other records retained under the office's procedure. |
+| System receipt | The original completed-claim snapshot, including the package, the recording facilitator and the release time. |
 | Reconciliation and report | Recorded package units, units on voided claims and older handovers without quantities, alongside claim and financial totals. |
 
-Example for synthetic testing: `Family food pack`, unit `pack`, quantity `1`, evidence reference `DEMO-LOG-01 / page 3 / row 12`. This is an example, not an approved government entitlement.
+For synthetic testing, use the package `Family food pack` with quantity `1` and unit `pack`.
 
 The minimal implementation supports one item or standard package per event and whole units from 1 to 10,000 per beneficiary. A package may contain multiple goods documented in the office's package specification or release log. It is not a warehouse inventory, procurement, stock-return or individual package-component ledger. Different packages, partial installments, substitutions, variable beneficiary entitlements and fractional quantities need a separately agreed procedure before implementation.
 
@@ -25,11 +25,11 @@ The minimal implementation supports one item or standard package per event and w
 3. Admin creates a physical-assistance event and enters **Package or item name**, **Unit**, and **Quantity per beneficiary**. Prepare sessions, allocations and appointments. For a draft with existing sessions, use **Open event > Edit assistance package**; this edits only package fields.
 4. Review the package, eligible recipients, capacity and schedule, then open the event. The server rejects opening a physical event without a package. Package details cannot be edited after opening.
 5. Assigned verification staff complete the event-required identity checks for the same beneficiary. Pending verification, an active dispute or a duplicate hold prevents release.
-6. Barangay confirms the full package is available, completes the handover, obtains acknowledgment and records **Quantity handed over**, evidence type and exact evidence reference. Missing, smaller or larger quantities cannot mark the claim complete. An uncertain saved response must be retried using the retained request; inspect the existing claim before handing out anything again.
-7. Issue and review the system receipt. Verify the named beneficiary, package, quantity, staff, timestamp and evidence reference. Retain the original signed acknowledgment using the office's approved records procedure.
-8. Admin compares the report and reconciliation with the signed log and actual goods records. Resolve discrepancies through the existing independent review process. Record the closing-sheet reference in the closure note, then close only when operations and required reviews are complete.
+6. Barangay completes the handover, obtains acknowledgment and records **Quantity handed over**. Check **Handover completed** and submit. Resolve shortages or substitutions before completing the claim. If the save result is uncertain, retry the same request.
+7. Review the automatically issued receipt. Verify the beneficiary, package, quantity, staff member and timestamp. Retain any supporting acknowledgment under the office's approved records procedure.
+8. Admin reviews the receipts, recorded handovers and quantities against actual goods. Resolve discrepancies through independent review. Summarize the review in the closure note, then close once operations and reviews are complete.
 
-Historical events opened without package data retain their existing evidence-reference workflow. Their quantities remain unknown; the system does not guess or backfill them. New opening attempts require package setup. Existing issued receipts remain immutable. A later voided claim retains its original handover quantity: **voiding does not record a physical return**. Actual returns need their own authoritative office record and review.
+Historical events opened without package data retain unknown quantities. New opening attempts require package setup. Existing issued receipts remain immutable. A later voided claim retains its original handover quantity. The office records and reviews actual returns separately.
 
 ## Current technical role matrix
 

@@ -49,6 +49,8 @@ test("physical release input is controlled, explicit, and acknowledged", () => {
     "PHOTO_REFERENCE",
     "OTHER",
   ]);
+  assert.deepEqual(markPhysicalClaimReleasedSchema.parse({ beneficiaryAcknowledged: true }), { beneficiaryAcknowledged: true });
+  assert.equal(markPhysicalClaimReleasedSchema.safeParse({ beneficiaryAcknowledged: true, evidenceType: "OFFICIAL_RELEASE_LOG" }).success, false);
   assert.deepEqual(markPhysicalClaimReleasedSchema.parse({
     evidenceType: " official_release_log ",
     evidenceReference: "  Logbook 12 / Row 4  ",

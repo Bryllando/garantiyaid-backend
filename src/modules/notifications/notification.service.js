@@ -2,12 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import prisma from "../../lib/prisma.js";
 import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
-import { renderNotificationTemplate, renderReminderTemplate } from "./notification.templates.js";
+import { renderNotificationTemplate, renderPhysicalReleaseSms, renderReminderTemplate } from "./notification.templates.js";
 import { normalizePhilippineMobileNumber } from "./simulatedSms.provider.js";
 
 const PHILIPPINE_TIME_ZONE = "Asia/Manila";
 const PHILIPPINE_OFFSET = "+08:00";
 const PROCESSING_LEASE_MS = 10 * 60_000;
+const PHYSICAL_RELEASE_SMS_TYPE = "PHYSICAL_RELEASE_COMPLETED";
 
 export const notificationPublicSelect = {
   notificationId: true,
@@ -116,7 +117,7 @@ export const notificationScheduleContextSelect = {
     },
   },
   claim: {
-    select: { claimStatus: true },
+    select: { claimStatus: true, releaseMethod: true, releasedAt: true },
   },
 };
 
@@ -275,6 +276,11 @@ export function assertNotificationLifecycle(schedule, notificationType) {
   if (notificationType === "BENEFIT_CREDITED_SIMULATED" && schedule.claim?.claimStatus !== "CLAIMED") {
     throw new AppError(409, "NOTIFICATION_LIFECYCLE_INVALID", "A simulated-credit notice requires a claimed record.");
   }
+  if (notificationType === PHYSICAL_RELEASE_SMS_TYPE
+    && (schedule.claim?.claimStatus !== "CLAIMED" || !schedule.claim.releasedAt
+      || !["PHYSICAL_CASH", "PHYSICAL_GOODS"].includes(schedule.claim.releaseMethod))) {
+    throw new AppError(409, "NOTIFICATION_LIFECYCLE_INVALID", "A release confirmation requires a recorded physical handover.");
+  }
 }
 
 export function notificationRowFromSchedule(
@@ -300,6 +306,10 @@ export function notificationRowFromSchedule(
   const message = messageTemplate
     ? renderReminderTemplate(messageTemplate, templateContext)
     : renderNotificationTemplate(notificationType, templateContext);
+  return pendingSmsRow(schedule, { notificationType, initiatedById, scheduledFor, message });
+}
+
+function pendingSmsRow(schedule, { notificationType, initiatedById, scheduledFor, message }) {
   const deliveryContextHash = notificationDeliveryContextHash(schedule, notificationType);
   return {
     beneficiaryId: schedule.beneficiaryId,
@@ -428,12 +438,29 @@ export async function recordDistributionOpeningNotices(distributionId, initiated
   return result.count;
 }
 
-export function pendingDistributionOpeningNotices(database = prisma, now = new Date()) {
+export async function recordPhysicalReleaseSms(database, { scheduleId, initiatedById, amount, receiptNo, now }) {
+  const schedule = await database.schedule.findUniqueOrThrow({
+    where: { scheduleId },
+    select: notificationScheduleContextSelect,
+  });
+  assertNotificationLifecycle(schedule, PHYSICAL_RELEASE_SMS_TYPE);
+  await database.notification.createMany({
+    data: [pendingSmsRow(schedule, {
+      notificationType: PHYSICAL_RELEASE_SMS_TYPE,
+      initiatedById,
+      scheduledFor: now,
+      message: renderPhysicalReleaseSms({ amount, receiptNo }),
+    })],
+    skipDuplicates: true,
+  });
+}
+
+export function pendingAutomaticSmsNotices(database = prisma, now = new Date()) {
   return database.notification.findMany({
     where: {
       status: "PENDING",
       channel: "SMS",
-      notificationType: "DISTRIBUTION_OPENED",
+      notificationType: { in: ["DISTRIBUTION_OPENED", PHYSICAL_RELEASE_SMS_TYPE] },
       scheduledFor: { lte: now },
       OR: [{ processingToken: null }, { processingStartedAt: { lt: new Date(now.getTime() - PROCESSING_LEASE_MS) } }],
     },

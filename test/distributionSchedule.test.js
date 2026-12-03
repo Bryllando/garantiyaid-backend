@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import prisma from "../src/lib/prisma.js";
 import { listDistributionSchedules, openDistribution } from "../src/modules/distributions/distributionSchedule.controller.js";
-import { pendingDistributionOpeningNotices } from "../src/modules/notifications/notification.service.js";
+import { pendingAutomaticSmsNotices } from "../src/modules/notifications/notification.service.js";
 import {
   createDistributionScheduleSchema,
   distributionScheduleListQuerySchema,
@@ -310,8 +310,7 @@ test("opening commits one schedule SMS and exposes it for the notification worke
         return { count: data.length };
       },
       findMany: async ({ where }) => {
-        assert.equal(where.notificationType, "DISTRIBUTION_OPENED");
-        return notices.filter((notice) => notice.status === where.status);
+        return notices.filter((notice) => notice.status === where.status && where.notificationType.in.includes(notice.notificationType));
       },
     },
   };
@@ -330,7 +329,7 @@ test("opening commits one schedule SMS and exposes it for the notification worke
   assert.equal(notices[0].scheduleId, scheduleId);
   assert.equal(notices[0].status, "PENDING");
   assert.match(notices[0].message, /queue 1/);
-  assert.equal((await pendingDistributionOpeningNotices(transaction)).length, 1);
+  assert.equal((await pendingAutomaticSmsNotices(transaction)).length, 1);
   await assert.rejects(open());
   assert.equal(notices.length, 1);
 });

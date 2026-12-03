@@ -71,16 +71,19 @@ export const claimParamsSchema = z.object({
 export const markPhysicalClaimReleasedSchema = z.object({
   evidenceType: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
-    z.enum(PHYSICAL_RELEASE_EVIDENCE_TYPES),
+    z.enum(PHYSICAL_RELEASE_EVIDENCE_TYPES).optional(),
   ),
-  evidenceReference: z.string().trim().min(3).max(120),
+  evidenceReference: z.string().trim().min(3).max(120).optional(),
   notes: z.preprocess(
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().trim().min(3).max(1000).optional(),
   ),
   beneficiaryAcknowledged: z.literal(true),
   releasedQuantity: z.number().int().min(1).max(10000).optional(),
-}).strict();
+}).strict().refine(
+  ({ evidenceType, evidenceReference }) => Boolean(evidenceType) === Boolean(evidenceReference),
+  { path: ["evidenceReference"], message: "Provide both the type and reference when recording external evidence." },
+);
 
 export const qrEligibleScheduleListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

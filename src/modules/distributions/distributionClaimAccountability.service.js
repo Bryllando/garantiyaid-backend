@@ -244,7 +244,7 @@ export function buildClaimReceiptSnapshot(claim) {
       releasedAt: iso(claim.releasedAt),
       releasedBy: claim.releasedBy,
       package: claim.releasedQuantity != null ? { name: claim.releasedPackageName, unit: claim.releasedPackageUnit, quantity: claim.releasedQuantity } : null,
-      evidence: claim.releaseEvidenceType
+      evidence: claim.releaseEvidenceType || claim.releaseNotes
         ? {
             type: claim.releaseEvidenceType,
             reference: claim.releaseEvidenceReference,
