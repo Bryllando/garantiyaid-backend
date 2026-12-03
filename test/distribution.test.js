@@ -233,7 +233,7 @@ test("only draft events are editable and Phase 4 permits open or cancellation tr
   );
 });
 
-test("overlap query ignores the edited record and cancelled events", () => {
+test("overlap query reserves time only for draft and open events and ignores the edited record", () => {
   const distribution = validDistribution();
   assert.deepEqual(buildDistributionOverlapWhere({
     distributionId,
@@ -245,7 +245,7 @@ test("overlap query ignores the edited record and cancelled events", () => {
     distributionId: { not: distributionId },
     barangayId,
     distributionDate: distribution.distributionDate,
-    status: { not: "CANCELLED" },
+    status: { in: ["DRAFT", "OPEN"] },
     AND: [
       { startTime: { lt: distribution.endTime } },
       { endTime: { gt: distribution.startTime } },

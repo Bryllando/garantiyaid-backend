@@ -76,6 +76,24 @@ test('Admin and assigned Barangay generate slots with scoped lookup, serializabl
   }
 });
 
+test('slot generation ignores closed and cancelled distributions and blocks draft and open overlaps', async t => {
+  t.mock.method(database.distribution, 'findFirst', async () => event);
+  let otherStatus;
+  t.mock.method(database.distributionSlot, 'findFirst', async ({ where }) => {
+    assert.equal(where.distribution.barangayId, barangayId);
+    assert.deepEqual(where.distributionId, { not: distributionId });
+    return where.distribution.status.in.includes(otherStatus) ? { distributionId: 'other-event' } : null;
+  });
+  const write = t.mock.method(database.distributionSlot, 'createMany', async () => {});
+  for (otherStatus of ['CLOSED', 'CANCELLED']) {
+    assert.equal((await invoke(generateDistributionSlots, request())).status, 201);
+  }
+  for (otherStatus of ['DRAFT', 'OPEN']) {
+    await assert.rejects(invoke(generateDistributionSlots, request()), error => error.code === 'DISTRIBUTION_SESSION_TIME_CONFLICT');
+  }
+  assert.equal(write.mock.callCount(), 2);
+});
+
 test('assigned Barangay can update capacity without changing existing appointments', async t => {
   let saved, audit;
   t.mock.method(database.distribution, 'findFirst', async ({ where }) => {

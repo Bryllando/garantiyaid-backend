@@ -8,6 +8,7 @@ import {
   assertDistributionReadAllowed,
   assertDistributionScheduleManageAllowed,
 } from "./distribution.policy.js";
+import { DISTRIBUTION_TIME_RESERVING_STATUSES } from "./distribution.service.js";
 import {
   assertDistributionSlotsManageable,
   assertDistributionSlotTransition,
@@ -66,7 +67,7 @@ async function assertNoSessionSlotConflict(database, distribution, rows) {
       distributionId: { not: distribution.distributionId },
       distribution: {
         barangayId: distribution.barangayId,
-        status: { not: "CANCELLED" },
+        status: { in: DISTRIBUTION_TIME_RESERVING_STATUSES },
       },
       OR: [...boundsBySession.values()].map((bounds) => ({
         slotStart: { lt: bounds.endsAt },
@@ -79,7 +80,7 @@ async function assertNoSessionSlotConflict(database, distribution, rows) {
     throw new AppError(
       409,
       "DISTRIBUTION_SESSION_TIME_CONFLICT",
-      "A service session overlaps another distribution event in this Barangay.",
+      "A service session overlaps a draft or open distribution in this Barangay.",
       { conflictingDistributionId: conflict.distributionId },
     );
   }

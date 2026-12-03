@@ -2,6 +2,8 @@ import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 import { distributionAccessWhere } from "./distribution.policy.js";
 
+export const DISTRIBUTION_TIME_RESERVING_STATUSES = Object.freeze(["DRAFT", "OPEN"]);
+
 export const distributionSelect = {
   distributionId: true,
   programId: true,
@@ -212,7 +214,7 @@ export function buildDistributionOverlapWhere({
     ...(distributionId ? { distributionId: { not: distributionId } } : {}),
     barangayId,
     distributionDate,
-    status: { not: "CANCELLED" },
+    status: { in: DISTRIBUTION_TIME_RESERVING_STATUSES },
     AND: [
       { startTime: { lt: endTime } },
       { endTime: { gt: startTime } },
@@ -235,7 +237,7 @@ export async function assertNoDistributionOverlap(distribution, database = prism
     throw new AppError(
       409,
       "DISTRIBUTION_TIME_CONFLICT",
-      "Another distribution event overlaps this barangay, date, and time range.",
+      "A draft or open distribution overlaps this barangay, date, and time range.",
       { conflictingDistributionId: conflict.distributionId },
     );
   }

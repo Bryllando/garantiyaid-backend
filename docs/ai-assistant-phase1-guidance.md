@@ -124,7 +124,7 @@ Before conversational execution is enabled in Phase 5, bind authorization on the
 
 Do not queue background work when the model produces an action-shaped response. Model output is untrusted proposed input until schema validation, authorized preview, and explicit confirmation succeed.
 
-Existing distribution conflict checks cover overlapping non-cancelled events for the same barangay and date. Do not describe this as a universal check across every venue or staff assignment.
+Distribution conflict checks cover overlapping draft and open events for the same barangay and date. Do not describe this as a universal check across every venue or staff assignment.
 
 ## 7. UI/UX requirements for later phases
 
