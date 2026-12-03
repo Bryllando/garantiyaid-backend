@@ -4,8 +4,8 @@ export const BENEFICIARY_REMOVED_NOTICE = "BENEFICIARY_ACCESS_REMOVED";
 const events = {
   [BENEFICIARY_REMOVED_NOTICE]: ["account", "Beneficiary access removed", "Gitangtang ang access sa benepisyaryo"],
   IDENTITY_APPROVED: ["account", "Identity approved", "Naaprubahan ang imong identidad",
-    "The Admin approved your identity. You can open your QR claim pass when you have a QR claiming schedule.",
-    "Gi-aprubahan sa Admin ang imong identidad. Maablihan nimo ang QR claim pass kung naa kay iskedyul sa pag-claim gamit ang QR."],
+    "Your identity was approved. You can open your QR claim pass when you have a QR claiming schedule.",
+    "Naaprubahan ang imong identidad. Maablihan nimo ang QR claim pass kung naa kay iskedyul sa pag-claim gamit ang QR."],
   IDENTITY_RETURNED: ["account", "Identity check returned", "Gibalik ang pagsusi sa imong identidad",
     "The Admin returned your identity check. Open Verify your identity to see the reason and whether you need a new photo ID or selfie.",
     "Gibalik sa Admin ang pagsusi sa imong identidad. Ablihi ang Verify your identity aron makita ang rason ug kung kinahanglan ba og bag-ong photo ID o selfie."],

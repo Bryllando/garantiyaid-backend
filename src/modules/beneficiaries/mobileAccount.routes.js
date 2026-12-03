@@ -19,8 +19,9 @@ import { beneficiaryAccessScope, BENEFICIARY_CREATE_ROLES } from "./beneficiary.
 import { assertNoPotentialDuplicateBeneficiary, beneficiarySelect, createBeneficiaryRecord } from "./beneficiary.service.js";
 import { createBeneficiarySchema } from "./beneficiary.schemas.js";
 import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
-import { assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
+import { approveIdentityAtLink, assertIntakeMatch, burialIntakeDecisionSchema, compareIntakeFace, completeRegistrationIntake, finishIntake, getStaffIntake, intakeCorrectionSchema, intakeDetailsSelect, intakeStaffScope, intakeToResponse, readIntakeSelfie, reviewBurialIntake } from "../mobile/mobileIntake.service.js";
 import { DELETED_MOBILE_LOGIN_ISSUER, lockMobileAccount } from "../mobile/mobile.service.js";
+import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
 
 const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
   barangayId: z.uuid(), revision: z.number().int().positive().optional(),
@@ -301,7 +302,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
   const scope = beneficiaryAccessScope(req.staffUser);
   const ipAddress = clientIpAddress(req);
   try {
-    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId } = await prisma.$transaction(async tx => {
+    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId, identityApproved } = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
         ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } },
@@ -355,18 +356,23 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       });
       if (updated.count !== 1) throw conflict();
       const completion = intake && linking ? await completeRegistrationIntake(tx, intake, beneficiaryId) : null;
+      const identityApproved = Boolean(completion) && !inPerson && await approveIdentityAtLink(tx, {
+        accountId, intake, photoIdDocumentId: completion.photoIdDocumentId, staffUserId: req.auth.userId });
       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
       await tx.auditLog.create({ data: {
         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
-          ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }) },
+          ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }),
+          ...(identityApproved && { identityAutoApproved: true, faceCheckSource: intake.faceCheck.source, identityDocumentId: completion.photoIdDocumentId }) },
       } });
       const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
-      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId };
+      return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId,
+        identityApproved: identityApproved ? { beneficiaryId } : null };
     }, { isolationLevel: "Serializable" });
     for (const session of transferredSessions) closeMobileSessionSockets(session.sessionId);
     publishMobileAccountUpdated(mobileLoginId);
     for (const notice of notifications) publishStaffNotificationCreated(notice);
+    if (identityApproved) await notifyBeneficiaries([{ beneficiaryId: identityApproved.beneficiaryId, type: "IDENTITY_APPROVED", key: `identity:${accountId}:link` }]);
     res.json({ success: true, data: { account: { ...account, registrationProgram } } });
   } catch (error) {
     if (error.code === "P2034" || (decision === "TRANSFER" && error.code === "P2002")) throw conflict();

@@ -19,7 +19,7 @@ test("SimGate uses the documented endpoint, backend header and E.164 payload for
       return Response.json({ success: true, queued, messageId: "test-message-id" }, { status });
     } });
     const result = await provider.send(input);
-    assert.deepEqual(result, { success: true, simulated: false, retryable: false, providerReference: "test-message-id" });
+    assert.deepEqual(result, { success: true, simulated: false, retryable: false, providerReference: "test-message-id", queued });
     assert.equal(calls, 1);
   }
 });
@@ -61,4 +61,18 @@ test("SimGate mode requires both secrets, while simulation remains available wit
   assert.match(missing.stderr, /SIMGATE_API_KEY.*SIMGATE_DEVICE_ID/);
   assert.equal(run({ SMS_PROVIDER_MODE: "SIMULATED" }).status, 0);
   assert.equal(run({ SIMGATE_API_KEY: "test-key", SIMGATE_DEVICE_ID: "test-device" }).status, 0);
+});
+
+test("SimGate reads a message status by id, without the recipient or text, and returns null when unreadable", async () => {
+  const provider = createSimgateSmsProvider({ ...options, fetchImpl: async (url, request) => {
+    assert.equal(url, "https://api.simgate.app/v1/messages/test-message-id");
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers["x-api-key"], "test-key");
+    return Response.json({ status: "expired", terminal: true, errorCode: "expired", recipient: "****4567" });
+  } });
+  assert.deepEqual(await provider.status("test-message-id"), { status: "expired", terminal: true, errorCode: "expired" });
+  for (const fetchImpl of [async () => Response.json({}, { status: 404 }), async () => Response.json({ status: "weird" }), async () => { throw new Error("down"); }]) {
+    assert.equal(await createSimgateSmsProvider({ ...options, fetchImpl }).status("test-message-id"), null);
+  }
+  assert.equal(await provider.status("../bad id"), null);
 });

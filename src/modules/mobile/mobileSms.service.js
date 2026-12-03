@@ -3,6 +3,7 @@ import { AppError } from "../../utils/AppError.js";
 
 import { createSimgateSmsProvider } from "../notifications/simgateSms.provider.js";
 import { sendSmsGateOtp } from "./smsGateOtp.provider.js";
+import { confirmSimgateOtp } from "./simgateOtpDelivery.js";
 
 export function mobileSmsConfigured() {
   if (env.mobileSmsProvider === "SMSGATE") return Boolean(env.smsGateUsername && env.smsGatePassword && env.smsGateDeviceId);
@@ -21,8 +22,15 @@ export async function sendMobileOtpSms(contactNumber, code) {
     return;
   }
   if (!env.mobileSmsSemaphoreApiKey) {
-    const result = await createSimgateSmsProvider().send({ recipient: contactNumber, message });
-    if (!result.success) throw new AppError(503, "OTP_DELIVERY_FAILED", "The phone gateway could not confirm acceptance. Request a new code after one minute.");
+    const provider = createSimgateSmsProvider();
+    const result = await provider.send({ recipient: contactNumber, message });
+    if (!result.success) {
+      console.info({ event: "MOBILE_OTP_SMS", provider: "SIMGATE", status: "rejected", errorCode: result.errorCode, delivered: false });
+      throw new AppError(503, "OTP_DELIVERY_FAILED", "The phone gateway could not confirm acceptance. Request a new code after one minute.");
+    }
+    if (!await confirmSimgateOtp(provider, result, { timeoutMs: env.mobileSmsTimeoutMs })) {
+      throw new AppError(503, "OTP_DELIVERY_FAILED", "The office's SMS phone did not send the code. Request a new code after one minute.");
+    }
     return;
   }
   const body = new URLSearchParams({ apikey: env.mobileSmsSemaphoreApiKey, number, message });

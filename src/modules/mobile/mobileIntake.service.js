@@ -237,13 +237,15 @@ export async function assertIntakeMatch(database, intake, beneficiaryId) {
 
 async function attachIntakeFiles(tx, intake, beneficiaryId) {
   const attachments = [];
-  for (const { fileId: _fileId, isPhotoId: _photoId, ...metadata } of intake.files) {
+  let photoIdDocumentId = null;
+  for (const { fileId: _fileId, isPhotoId, ...metadata } of intake.files) {
     const existing = await tx.beneficiaryDocument.findFirst({ where: { beneficiaryId, checksum: metadata.checksum,
       documentType: metadata.documentType, documentName: metadata.documentName, reviewStatus: { in: ["SUBMITTED", "ACCEPTED"] } }, select: { documentId: true } });
     const { documentId } = existing ?? await tx.beneficiaryDocument.create({ data: { ...metadata, beneficiaryId, uploadedByBeneficiaryId: beneficiaryId }, select: { documentId: true } });
+    if (isPhotoId) photoIdDocumentId = documentId;
     if (!attachments.some(item => item.documentId === documentId)) attachments.push({ documentId, label: (metadata.documentName || metadata.documentType.replaceAll("_", " ")).slice(0, 100) });
   }
-  return attachments;
+  return { attachments, photoIdDocumentId };
 }
 
 export async function finishIntake(tx, intake, status, correction = {}, referralId, details) {
@@ -260,7 +262,7 @@ export async function finishIntake(tx, intake, status, correction = {}, referral
 }
 
 export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
-  await attachIntakeFiles(tx, intake, beneficiaryId);
+  const { photoIdDocumentId } = await attachIntakeFiles(tx, intake, beneficiaryId);
   const program = intake.details.program;
   let details;
   let notifications = [];
@@ -277,7 +279,28 @@ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
     details = { ...intake.details, program: { ...program, application } };
   }
   await finishIntake(tx, intake, "COMPLETED", {}, undefined, details);
-  return { registrationProgram: details?.program ?? null, notifications };
+  return { registrationProgram: details?.program ?? null, notifications, photoIdDocumentId };
+}
+
+const portraitTypes = ["VALID_ID", "PWD_ID", "SENIOR_CITIZEN_ID"];
+
+/**
+ * A link made on a MATCHED face check (live selfie vs the photo ID, or vs the saved face profile) already proves
+ * who the person is, and the linking staff confirmed it. Asking for another ID and selfie after the link repeats
+ * that check, so the identity is approved with the registration's photo ID. In-person links (no face check) keep
+ * identityStatus REQUIRED and the app still asks for the ID and selfie.
+ */
+export async function approveIdentityAtLink(tx, { accountId, intake, photoIdDocumentId, staffUserId, now = new Date() }) {
+  if (intake?.faceCheck?.result !== "MATCHED" || !photoIdDocumentId) return false;
+  const document = await tx.beneficiaryDocument.findUnique({ where: { documentId: photoIdDocumentId }, select: { documentType: true, reviewStatus: true } });
+  if (!document || !portraitTypes.includes(document.documentType) || !["SUBMITTED", "ACCEPTED"].includes(document.reviewStatus)) return false;
+  if (document.reviewStatus === "SUBMITTED") {
+    await tx.beneficiaryDocument.update({ where: { documentId: photoIdDocumentId },
+      data: { reviewStatus: "ACCEPTED", reviewedById: staffUserId, reviewedAt: now, reviewNotes: "Accepted at mobile account linking (face check matched)." } });
+  }
+  await tx.mobileBeneficiaryAccount.update({ where: { accountId },
+    data: { identityStatus: "APPROVED", identityDocumentId: photoIdDocumentId, identityNote: null } });
+  return true;
 }
 
 export async function reviewBurialIntake(intakeId, staff, input) {
@@ -293,7 +316,7 @@ export async function reviewBurialIntake(intakeId, staff, input) {
         const { beneficiaryId, status } = intake.account;
         const active = status === "LINKED" && await tx.beneficiary.findFirst({ where: { beneficiaryId, status: "ACTIVE", ...beneficiaryAccessScope(staff) }, select: { beneficiaryId: true } });
         if (!active) throw new AppError(409, "LINK_REQUIRED", "Link the applicant to an active beneficiary record before creating or updating a referral.");
-        const attachments = await attachIntakeFiles(tx, intake, beneficiaryId);
+        const { attachments } = await attachIntakeFiles(tx, intake, beneficiaryId);
         if (input.decision === "CREATE") {
           const data = createBurialSchema.parse({ ...intake.details, ...input.office, beneficiaryId, attachments });
           ({ referralId } = await tx.burialReferral.create({ data: { ...data, deathDate: new Date(`${data.deathDate}T00:00:00Z`), createdById: staff.userId }, select: { referralId: true } }));

@@ -180,52 +180,23 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(download.status, 200);
   assert.deepEqual(download.data, await image.arrayBuffer());
 
-  const identityCapture = new FormData();
-  identityCapture.append("documentId", photoId.documentId);
-  identityCapture.append("consentId", consentId);
-  identityCapture.append("consentVersion", "id-selfie-v1");
-  identityCapture.append("faceCapture", image, "selfie.jpg");
-  const mobileIdentityPath = "/mobile/beneficiaries/me/identity";
-  const identity = await request(mobileIdentityPath, mobile, identityCapture);
-  assert.equal(identity.data?.identityStatus, "MATCHED", JSON.stringify(identity.error ?? identity.data));
-  assert.deepEqual(antiSpoofChecks.slice(-2), [null, "true"]);
-  const identityQueue = "/mobile-account-requests?status=LINKED&identity=MATCHED";
-  assert.equal((await request(identityQueue, outsider.token)).data.accounts.length, 0);
-  assert.equal((await request(identityQueue, facilitator.token)).data.accounts[0].accountId, waiting.accountId);
-  const accountPath = `/mobile-account-requests/${waiting.accountId}`;
-  const identityReview = (await request(accountPath, admin.token)).data.account;
-  assert.equal(identityReview.identityEvidence.document.documentId, photoId.documentId);
-  assert.equal(identityReview.identityEvidence.document.reviewStatus, "SUBMITTED");
-  assert.equal(identityReview.identityEvidence.canApprove, false);
-  const identityDecision = `${accountPath}/identity`;
-  const approve = { decision: "APPROVE", revision: identityReview.revision, note: "Reviewed the verified portrait and supporting ID." };
-  assert.equal((await request(identityDecision, facilitator.token, approve)).status, 403);
-  assert.equal((await request(identityDecision, admin.token, approve)).error.code, "ID_REVIEW_REQUIRED");
-  const pushToken = "ExpoPushToken[fixture-identity-device]";
-  assert.equal((await request("/mobile/beneficiaries/me/push-device", mobile, { token: pushToken, platform: "android", language: "bs" }, "PUT")).status, 200);
-  const sendBack = { ...approve, decision: "RETURN", note: "Please retake your selfie for the identity review." };
-  assert.equal((await request(identityDecision, admin.token, sendBack)).data?.identityStatus, "CORRECTION");
-  assert.equal((await request(identityDecision, admin.token, sendBack)).error?.code, "IDENTITY_REVIEW_CHANGED");
-  assert.equal((await request(mobileIdentityPath, mobile, identityCapture)).data?.identityStatus, "MATCHED");
-  assert.equal((await request(`/beneficiaries/${beneficiaryId}/documents/${photoId.documentId}/review`, admin.token, { decision: "ACCEPTED" })).status, 200);
-  const readyToApprove = (await request(accountPath, admin.token)).data.account;
-  assert.equal(readyToApprove.identityEvidence.canApprove, true);
-  const approveResubmission = { ...approve, revision: readyToApprove.revision };
-  assert.equal((await request(identityDecision, admin.token, approveResubmission)).data?.identityStatus, "APPROVED");
-  assert.equal((await request(identityDecision, admin.token, approveResubmission)).error?.code, "IDENTITY_REVIEW_CHANGED");
-  assert.equal((await request(identityQueue, admin.token)).data.accounts.length, 0);
-  const identityTitles = ["Identity approved", "Identity check returned"];
-  const inbox = (await request("/mobile/beneficiaries/me/notifications", mobile)).data;
-  const identityNotices = inbox.filter(notice => identityTitles.includes(notice.title));
-  assert.deepEqual(identityNotices.map(notice => notice.title).sort(), identityTitles);
-  assert.ok(identityNotices.every(notice => notice.notificationType === "account" && notice.titleBs && notice.messageBs));
-  const { dispatchMobilePushes } = await import("../src/modules/mobile/mobilePush.dispatcher.js");
-  const deliveries = await dispatchMobilePushes({ sender: async messages => {
-    assert.deepEqual(messages.map(message => message.data.notificationId).sort(), identityNotices.map(notice => notice.id).sort());
-    assert.ok(messages.every(message => message.to === pushToken && message.body.includes("bag-ong update sa imong account")));
-    return messages.map((_, index) => ({ ok: true, ticketId: `fixture-identity-${index}` }));
-  } });
-  assert.equal(deliveries.sent, 2);
+  const linkedProfile = (await request("/mobile/beneficiaries/me", mobile)).data;
+  assert.equal(linkedProfile.identityStatus, "APPROVED");
+  assert.equal(linkedProfile.isVerified, true);
+  const linkedIdentity = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: waiting.accountId } });
+  assert.equal(linkedIdentity.identityDocumentId, photoId.documentId);
+  assert.equal(linkedIdentity.identityConsentId, null);
+  assert.equal(photoId.reviewStatus, "ACCEPTED");
+  assert.equal(photoId.reviewedById, admin.user.userId);
+  assert.ok(photoId.reviewedAt);
+  assert.equal(officialFiles.find(file => file.documentType === "BIRTH_CERTIFICATE").reviewStatus, "SUBMITTED");
+  assert.equal(await prisma.biometricConsent.count({ where: { beneficiaryId } }), 1);
+  const automaticLink = await prisma.auditLog.findFirstOrThrow({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: waiting.accountId } });
+  assert.equal(automaticLink.details.identityAutoApproved, true);
+  assert.equal(automaticLink.details.faceCheckSource, "EXISTING_FACE");
+  assert.equal(automaticLink.details.identityDocumentId, photoId.documentId);
+  const autoNotices = (await request("/mobile/beneficiaries/me/notifications", mobile)).data;
+  assert.equal(autoNotices.filter(notice => notice.title === "Identity approved").length, 1);
 
   const reviewPath = `/enrollments/${application.enrollmentId}`;
   const started = await request(`${reviewPath}/start-review`, admin.token, {});
@@ -323,7 +294,110 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const beneficiaryPath = `/beneficiaries/${newBeneficiaryId}`;
   assert.equal((await request(beneficiaryPath, admin.token)).data.beneficiary.registrationProgram.application.status, "MISSING_REQUIRED_DOCUMENTS");
   assert.equal((await request(applicationPath, accessToken, { programId })).status, 200);
-  await prisma.mobileBeneficiaryAccount.update({ where: { accountId: created.accountId }, data: { identityStatus: "APPROVED" } });
+  assert.equal(Object.hasOwn(linkAudit.details, "identityAutoApproved"), false);
+  assert.equal(created.identityDocumentId, null);
+  assert.equal(await prisma.biometricConsent.count({ where: { beneficiaryId: newBeneficiaryId } }), 0);
+  const manualPhotoId = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId: newBeneficiaryId, documentType: "VALID_ID" } });
+  assert.equal(manualPhotoId.reviewStatus, "SUBMITTED");
+  const manualConsent = await prisma.biometricConsent.create({ data: {
+    beneficiaryId: newBeneficiaryId, recordedById: admin.user.userId, consentVersion: "v1.0", consentGiven: true,
+    consentedAt: new Date(), retentionUntil: new Date(Date.now() + 3_600_000),
+  } });
+  const identityCapture = new FormData();
+  identityCapture.append("documentId", manualPhotoId.documentId);
+  identityCapture.append("consentId", manualConsent.consentId);
+  identityCapture.append("consentVersion", "id-selfie-v1");
+  identityCapture.append("faceCapture", image, "selfie.jpg");
+  const mobileIdentityPath = "/mobile/beneficiaries/me/identity";
+  const identity = await request(mobileIdentityPath, accessToken, identityCapture);
+  assert.equal(identity.data?.identityStatus, "MATCHED", JSON.stringify(identity.error ?? identity.data));
+  assert.deepEqual(antiSpoofChecks.slice(-2), [null, "true"]);
+  const identityQueue = "/mobile-account-requests?status=LINKED&identity=MATCHED";
+  assert.equal((await request(identityQueue, outsider.token)).data.accounts.length, 0);
+  assert.equal((await request(identityQueue, facilitator.token)).data.accounts[0].accountId, newAccount.accountId);
+  const accountPath = newAccountPath;
+  const identityReview = (await request(accountPath, admin.token)).data.account;
+  assert.equal(identityReview.identityEvidence.document.documentId, manualPhotoId.documentId);
+  assert.equal(identityReview.identityEvidence.document.reviewStatus, "SUBMITTED");
+  assert.equal(identityReview.identityEvidence.canApprove, false);
+  const identityDecision = `${accountPath}/identity`;
+  const approve = { decision: "APPROVE", revision: identityReview.revision, note: "Reviewed the verified portrait and supporting ID." };
+  assert.equal((await request(identityDecision, facilitator.token, approve)).status, 403);
+  assert.equal((await request(identityDecision, admin.token, approve)).error.code, "ID_REVIEW_REQUIRED");
+  const pushToken = "ExpoPushToken[fixture-identity-device]";
+  assert.equal((await request("/mobile/beneficiaries/me/push-device", accessToken, { token: pushToken, platform: "android", language: "bs" }, "PUT")).status, 200);
+  const sendBack = { ...approve, decision: "RETURN", note: "Please retake your selfie for the identity review." };
+  assert.equal((await request(identityDecision, admin.token, sendBack)).data?.identityStatus, "CORRECTION");
+  assert.equal((await request(identityDecision, admin.token, sendBack)).error?.code, "IDENTITY_REVIEW_CHANGED");
+  assert.equal((await request(mobileIdentityPath, accessToken, identityCapture)).data?.identityStatus, "MATCHED");
+  assert.equal((await request(`/beneficiaries/${newBeneficiaryId}/documents/${manualPhotoId.documentId}/review`, admin.token, { decision: "ACCEPTED" })).status, 200);
+  const readyToApprove = (await request(accountPath, admin.token)).data.account;
+  assert.equal(readyToApprove.identityEvidence.canApprove, true);
+  const approveResubmission = { ...approve, revision: readyToApprove.revision };
+  assert.equal((await request(identityDecision, admin.token, approveResubmission)).data?.identityStatus, "APPROVED");
+  assert.equal((await request(identityDecision, admin.token, approveResubmission)).error?.code, "IDENTITY_REVIEW_CHANGED");
+  assert.equal((await request(identityQueue, admin.token)).data.accounts.length, 0);
+  const identityTitles = ["Identity approved", "Identity check returned"];
+  const inbox = (await request("/mobile/beneficiaries/me/notifications", accessToken)).data;
+  const identityNotices = inbox.filter(notice => identityTitles.includes(notice.title));
+  assert.deepEqual(identityNotices.map(notice => notice.title).sort(), identityTitles);
+  assert.ok(identityNotices.every(notice => notice.notificationType === "account" && notice.titleBs && notice.messageBs));
+  const { dispatchMobilePushes } = await import("../src/modules/mobile/mobilePush.dispatcher.js");
+  const deliveries = await dispatchMobilePushes({ sender: async messages => {
+    assert.deepEqual(messages.map(message => message.data.notificationId).sort(), identityNotices.map(notice => notice.id).sort());
+    assert.ok(messages.every(message => message.to === pushToken && message.body.includes("bag-ong update sa imong account")));
+    return messages.map((_, index) => ({ ok: true, ticketId: `fixture-identity-${index}` }));
+  } });
+  assert.equal(deliveries.sent, 2);
+
+  const matchedPerson = { ...person, firstName: "Lina", lastName: "Matched Applicant" };
+  const matchedNumber = "+639170000043";
+  const matchedSignup = await request("/mobile/auth/register", null, { ...matchedPerson, contactNumber: matchedNumber });
+  const matchedLogin = await request("/mobile/auth/otp/verify", null, {
+    contactNumber: matchedNumber, purpose: "register", code: matchedSignup.data.developmentOtp,
+  });
+  const matchedToken = matchedLogin.data.accessToken;
+  const matchedIntake = (await submit({ ...intakeInput, details: matchedPerson,
+    documents: [{ documentType: "PWD_ID" }, { documentType: "VALID_ID" }] }, matchedToken)).data.intake;
+  const matchedAccountPath = `/mobile-account-requests/${matchedIntake.intakeId}`;
+  const matchedAccount = (await request(matchedAccountPath, facilitator.token)).data.account;
+  const faceReview = await request(`/mobile-account-requests/intakes/${matchedIntake.intakeId}/face-check`,
+    facilitator.token, { revision: matchedIntake.revision });
+  assert.equal(faceReview.data?.result, "MATCHED", JSON.stringify(faceReview.error));
+  const registered = await request(`${matchedAccountPath}/decision`, facilitator.token, { ...staffVerification,
+    decision: "REGISTER_AND_LINK", beneficiary: matchedPerson, revision: matchedAccount.revision, intakeRevision: faceReview.data.revision });
+  assert.equal(registered.status, 200, JSON.stringify(registered.error));
+  const matchedId = registered.data.account.beneficiaryId;
+  assert.equal((await request("/mobile/beneficiaries/me", matchedToken)).data.identityStatus, "APPROVED");
+  assert.equal(await prisma.biometricConsent.count({ where: { beneficiaryId: matchedId } }), 0);
+  const matchedPhoto = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId: matchedId, documentType: "PWD_ID" } });
+  assert.equal(matchedPhoto.reviewStatus, "ACCEPTED");
+  assert.equal(matchedPhoto.reviewedById, facilitator.user.userId);
+  const supplementaryDocument = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId: matchedId, documentType: "VALID_ID" } });
+  assert.equal(supplementaryDocument.reviewStatus, "SUBMITTED");
+  const matchedEnrollment = await prisma.enrollment.update({
+    where: { beneficiaryId_programId: { beneficiaryId: matchedId, programId } },
+    data: { status: "APPROVED", reviewedAt: new Date(), reviewedById: admin.user.userId },
+  });
+  const qrDate = new Date(Date.now() + 60_000);
+  const qrEvent = await prisma.distribution.create({ data: {
+    programId, barangayId, createdById: admin.user.userId, title: "Fixture QR-only pickup", distributionDate: qrDate,
+    startTime: new Date("1970-01-01T08:00Z"), endTime: new Date("1970-01-01T09:00Z"), slotDurationMinutes: 60,
+    location: "Fixture hall", status: "OPEN", verificationRequirement: "QR",
+  } });
+  const qrSlot = await prisma.distributionSlot.create({ data: {
+    distributionId: qrEvent.distributionId, sessionId: randomUUID(), sessionLabel: "Fixture", location: "Fixture hall",
+    slotStart: qrDate, slotEnd: new Date(+qrDate + 3_600_000), capacity: 1, slotStatus: "FULL",
+  } });
+  await prisma.distributionAllocation.create({ data: {
+    distributionId: qrEvent.distributionId, beneficiaryId: matchedId, enrollmentId: matchedEnrollment.enrollmentId,
+    amount: 1000, allocationStatus: "ALLOCATED", allocatedById: admin.user.userId, allocatedAt: new Date(),
+  } });
+  await prisma.schedule.create({ data: { distributionId: qrEvent.distributionId, beneficiaryId: matchedId, slotId: qrSlot.slotId, queueNumber: 1 } });
+  const claimPass = await request(`/mobile/beneficiaries/me/claim-pass?distributionId=${qrEvent.distributionId}`, matchedToken, {});
+  assert.equal(claimPass.status, 200, JSON.stringify(claimPass.error));
+  assert.match(claimPass.data.claimCode, /^gya1_/);
+
   await prisma.enrollment.update({ where: { beneficiaryId_programId: { beneficiaryId: newBeneficiaryId, programId } },
     data: { status: "APPROVED", reviewedAt: new Date(), reviewedById: admin.user.userId } });
   const { distributionId } = await prisma.distribution.create({ data: { programId, barangayId, createdById: admin.user.userId,
