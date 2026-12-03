@@ -9,6 +9,7 @@ import { mobileNotificationMessage } from '../mobile/mobileNotifications.service
 import { publishBeneficiaryEvent } from '../../realtime/socket.js';
 
 const type = 'MOBILE_FACE_SETUP_REQUESTED';
+const photoTypes = ['image/jpeg', 'image/png'];
 const accountWhere = beneficiaryId => ({ beneficiaryId, status: 'LINKED', phoneLogin: { is: { deletedAt: null, verifiedAt: { not: null } } } });
 const profileSelect = { insightfaceModel: true, livenessPassed: true, dataStatus: true, selfEnrolled: true, createdAt: true, consent: {
   select: { consentGiven: true, revokedAt: true, retentionUntil: true },
@@ -22,23 +23,32 @@ export const getMobileFaceReview = asyncHandler(async (req, res) => {
   const [account, profile] = await Promise.all([
     prisma.mobileBeneficiaryAccount.findFirst({ where: accountWhere(beneficiaryId), select: {
       accountId: true, identityStatus: true,
-      intakes: { where: { kind: 'REGISTRATION' }, orderBy: { submittedAt: 'desc' }, select: { intakeId: true, faceCheck: true, submittedAt: true }, take: 1 },
+      intakes: { where: { kind: 'REGISTRATION' }, orderBy: { submittedAt: 'desc' },
+        select: { intakeId: true, faceCheck: true, files: true, submittedAt: true }, take: 1 },
     } }),
     prisma.biometricData.findUnique({ where: { beneficiaryId }, select: profileSelect }),
   ]);
   const intake = account?.intakes[0];
-  const [compared, retainedImages] = await Promise.all([account ? prisma.auditLog.findFirst({
+  const submittedPhoto = Array.isArray(intake?.files) && intake.files.find(file => file?.isPhotoId && photoTypes.includes(file.mimeType));
+  const [compared, retainedImages, registrationPhotoId] = await Promise.all([account ? prisma.auditLog.findFirst({
     where: { action: 'MOBILE_IDENTITY_COMPARED', entityAffected: 'MOBILE_ACCOUNT', recordId: account.accountId,
       details: { path: ['beneficiaryId'], equals: beneficiaryId } },
     orderBy: { createdAt: 'desc' }, select: { createdAt: true },
   }) : null, intake ? prisma.mobileIntake.count({
     where: { intakeId: intake.intakeId, selfie: { not: null }, selfieExpiresAt: { gt: new Date() } },
-  }) : 0]);
+  }) : 0, submittedPhoto ? prisma.beneficiaryDocument.findFirst({
+    where: { beneficiaryId, checksum: submittedPhoto.checksum, documentType: submittedPhoto.documentType,
+      documentName: submittedPhoto.documentName ?? null, mimeType: submittedPhoto.mimeType, reviewStatus: { in: ['SUBMITTED', 'ACCEPTED'] } },
+    orderBy: { createdAt: 'desc' },
+    select: { documentId: true, originalFileName: true, mimeType: true },
+  }) : null]);
   const profileStatus = biometricProfileStatus(profile);
   res.set('Cache-Control', 'no-store').json({ success: true, data: {
     mobileLinked: Boolean(account), identityStatus: account?.identityStatus ?? null, identityCheckedAt: compared?.createdAt ?? null,
     registrationSelfie: intake ? { submittedAt: intake.submittedAt, imageRetained: retainedImages > 0,
-      checkResult: intake.faceCheck?.result ?? null } : null,
+      checkResult: intake.faceCheck?.result ?? null,
+      previewIntakeId: retainedImages > 0 && req.staffUser.role === 'SYSTEM_ADMIN' ? intake.intakeId : null } : null,
+    registrationPhotoId,
     pickupProfile: { status: profileStatus, liveCapture: Boolean(profile?.livenessPassed && profile.insightfaceModel === 'ArcFace'),
       source: profile ? (profile.selfEnrolled ? 'MOBILE' : 'STAFF') : null, recordedAt: profile?.createdAt ?? null },
     canRequestSetup: status === 'ACTIVE' && Boolean(account) && needsFaceSetup(account, profile),

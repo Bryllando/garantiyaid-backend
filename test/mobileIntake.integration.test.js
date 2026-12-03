@@ -404,7 +404,14 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const captured = (await request(capturedPath, facilitator.token)).data;
     assert.equal(captured.mobileLinked, true);
     assert.equal(captured.registrationSelfie.imageRetained, false);
+    assert.equal(captured.registrationSelfie.previewIntakeId, null);
     assert.equal(captured.registrationSelfie.checkResult, "MATCHED");
+    assert.deepEqual(captured.registrationPhotoId, {
+      documentId: photoId.documentId, originalFileName: "photo-id.jpg", mimeType: "image/jpeg",
+    });
+    const previewPath = `/beneficiaries/${beneficiaryId}/documents/${captured.registrationPhotoId.documentId}/download`;
+    assert.equal((await request(previewPath, outsider.token)).status, 404);
+    assert.deepEqual((await request(previewPath, facilitator.token)).data, await image.arrayBuffer());
     assert.equal(captured.identityStatus, "APPROVED");
     assert.equal(captured.identityCheckedAt, null);
     assert.equal(captured.pickupProfile.status, "ENROLLED");
