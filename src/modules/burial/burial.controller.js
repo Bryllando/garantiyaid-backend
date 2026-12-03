@@ -5,6 +5,10 @@ import { clientIpAddress } from '../../utils/clientIp.js';
 import { requireIdempotencyKey, idempotencyRequestHash, assertIdempotencyRequestMatches, findIdempotencyRecord, saveIdempotencyRecord } from '../../utils/idempotency.js';
 import { beneficiaryAccessScope } from '../beneficiaries/beneficiary.policy.js';
 import { burialInclude, burialScope, getBurial, assertBurialActionRole, assertBurialTransition, burialDocuments, burialLetterSnapshot } from './burial.service.js';
+import { burialLetterDownloadAction } from './burialApplicant.service.js';
+import { mobileNotificationMessage } from '../mobile/mobileNotifications.service.js';
+import { queueMobilePushDeliveries } from '../mobile/mobilePush.service.js';
+import { publishBeneficiaryEvent } from '../../realtime/socket.js';
 
 export const listBurialReferrals = asyncHandler(async (req, res) => {
   const { page, pageSize, beneficiaryId, status, search } = req.validatedQuery;
@@ -19,8 +23,10 @@ export const listBurialReferrals = asyncHandler(async (req, res) => {
 });
 export const getBurialReferral = asyncHandler(async (req, res) => {
   const referral = await getBurial(prisma, req.staffUser, req.validatedParams.referralId);
+  const download = await prisma.auditLog.findFirst({ where: { entityAffected: 'BURIAL_REFERRAL', recordId: referral.referralId, action: burialLetterDownloadAction },
+    orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
   res.set('Cache-Control', 'no-store');
-  res.json({ success: true, data: { referral } });
+  res.json({ success: true, data: { referral: { ...referral, applicantLetterDownloadedAt: download?.createdAt ?? null } } });
 });
 
 export const mutateBurialReferral = asyncHandler(async (req, res) => {
@@ -75,12 +81,24 @@ export const mutateBurialReferral = asyncHandler(async (req, res) => {
       await tx.auditLog.create({ data: { userId: req.auth.userId, action: `BURIAL_REFERRAL_${action.toUpperCase()}`, entityAffected: 'BURIAL_REFERRAL', recordId: referral.referralId, ipAddress: clientIpAddress(req), details: { previousStatus: existing?.status ?? null, status: referral.status, version: referral.version, letterHash: referral.letterHash, ...(input.note ? { note: input.note } : {}), ...(input.reference ? { reference: input.reference } : {}), ...(input.outcome ? { outcome: input.outcome } : {}) } } });
       const status = action === 'create' ? 201 : 200;
       const body = { success: true, data: { referral } };
+      const notificationType = `BURIAL_REFERRAL_${referral.status}`;
+      const message = ['prepare', 'issue', 'close'].includes(action) && mobileNotificationMessage(notificationType);
+      const notice = message ? await tx.notification.create({ data: {
+        beneficiaryId: referral.beneficiaryId, initiatedById: req.auth.userId, channel: 'IN_APP', notificationType,
+        ...message, status: 'SENT', providerMode: 'IN_APP', simulated: false, sentAt: now,
+      }, select: { notificationId: true, beneficiaryId: true } }) : null;
+      if (notice) await queueMobilePushDeliveries(tx, [notice], now);
       await saveIdempotencyRecord({ identity, requestHash, responseStatus: status, responseBody: body }, tx);
-      return { status, body, replayed: false };
+      return { status, body, replayed: false, notice };
     }, { isolationLevel: 'Serializable' });
   } catch (error) {
     if (['P2034', 'P2002'].includes(error.code)) throw new AppError(409, 'REFERRAL_CONCURRENT_CHANGE', 'Another request finished at the same time. Retry the same action or refresh the referral.');
     throw error;
+  }
+  if (result.notice) {
+    const { referralId, status } = result.body.data.referral;
+    const { beneficiaryId, notificationId } = result.notice;
+    publishBeneficiaryEvent(beneficiaryId, { type: 'BURIAL_REFERRAL_UPDATED', referralId, status, notificationId });
   }
   res.set('Cache-Control', 'no-store');
   res.set('Idempotency-Replayed', String(result.replayed));

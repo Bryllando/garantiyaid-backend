@@ -33,6 +33,9 @@ import { submitIdentity } from "./mobileIdentity.service.js";
 import { enrollMobileFace } from "./mobileFaceEnrollment.service.js";
 import mobileChatRoutes from "../chatbot/mobileChat.routes.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { burialLetterRateLimiter } from "../../middleware/rateLimit.js";
+import { burialIdSchema } from "../burial/burial.schemas.js";
+import { burialLetterDownloadAction, getMobileBurialLetter, listMobileBurialReferrals } from "../burial/burialApplicant.service.js";
 import { uploadMobileIntakeFiles } from "../documents/beneficiaryDocument.upload.js";
 import { listOwnedIntakes, submitMobileIntake } from "./mobileIntake.service.js";
 import { submitMobileEnrollment } from "./mobileEnrollment.service.js";
@@ -111,6 +114,17 @@ mobileRoutes.use("/beneficiaries/me", (req, res, next) => {
   if (!req.mobileSession.account.beneficiaryId) return res.status(409).json({ success: false, error: { code: "LINK_REQUIRED", message: "Your barangay must link your account to its beneficiary record first." } });
   next();
 });
+mobileRoutes.get("/beneficiaries/me/burial-referrals", asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "private, no-store").json({ success: true, data: { referrals: await listMobileBurialReferrals(req.mobileSession.account.beneficiaryId) } });
+}));
+mobileRoutes.get("/beneficiaries/me/burial-referrals/:referralId/letter.pdf", burialLetterRateLimiter, validateParams(burialIdSchema), asyncHandler(async (req, res) => {
+  const { referralId } = req.validatedParams;
+  const { beneficiaryId } = req.mobileSession.account;
+  const { reference, bytes } = await getMobileBurialLetter(beneficiaryId, referralId);
+  await prisma.auditLog.create({ data: { actorType: "BENEFICIARY", action: burialLetterDownloadAction,
+    entityAffected: "BURIAL_REFERRAL", recordId: referralId, ipAddress: clientIpAddress(req), details: { beneficiaryId } } });
+  res.set("Cache-Control", "no-store").attachment(`garantiyaid-${reference}.pdf`).type("application/pdf").send(bytes);
+}));
 mobileRoutes.post("/beneficiaries/me/identity", biometricRateLimiter, uploadBiometricCapture,
   validateBody(z.object({ documentId: z.uuid(), consentId: z.uuid(), consentVersion: z.literal("id-selfie-v1") }).strict()), asyncHandler(async (req, res) => {
     res.json({ success: true, data: await submitIdentity(req.mobileSession, req.validatedBody, req.file) });

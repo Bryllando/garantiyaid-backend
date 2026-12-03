@@ -17,6 +17,7 @@ const MOBILE_UPDATE_TYPES = new Set([
   "TRANSFER_RECEIVED_SIMULATED", "SIMULATED_PAYOUT_COMPLETED",
   "BENEFICIARY_ACCESS_REMOVED",
   "MOBILE_ACCOUNT_UPDATED",
+  "BURIAL_REFERRAL_UPDATED", "MOBILE_FACE_SETUP_REQUESTED",
   "CASH_PICKUP_CREDITED", "CASH_PICKUP_COMPLETED", "PICKUP_RESCHEDULED", "PICKUP_CANCELLED",
 ]);
 
@@ -184,9 +185,10 @@ export async function authenticateMobileSocket(socket, authenticate = authentica
 }
 
 /** Tells the beneficiary's open app that one of their records changed, so it reads it again. */
-export function publishBeneficiaryEvent(beneficiaryId, { type, notificationId = null, claimId = null, distributionId = null, scheduleId = null }) {
+export function publishBeneficiaryEvent(beneficiaryId, { type, notificationId = null, claimId = null, distributionId = null, scheduleId = null, referralId, status }) {
   if (!beneficiaryId) return false;
-  return publishMobileEvent(`beneficiary:${beneficiaryId}`, { type, notificationId, claimId, distributionId, scheduleId });
+  return publishMobileEvent(`beneficiary:${beneficiaryId}`, { type, notificationId, claimId, distributionId, scheduleId,
+    ...(type === "BURIAL_REFERRAL_UPDATED" && { referralId, status }) });
 }
 
 export function publishMobileAccountUpdated(accountId) {

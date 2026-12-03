@@ -17,6 +17,7 @@ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument
 import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { assertMobileBeneficiaryAccess, DELETED_MOBILE_LOGIN_ISSUER, lockMobileSession } from "./mobile.service.js";
 import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
+import { burialTrackingSelect, letterAvailable } from "../burial/burialApplicant.service.js";
 
 const day = 24 * 60 * 60 * 1000;
 const imageTypes = ["image/jpeg", "image/png"];
@@ -53,7 +54,18 @@ export function intakeToResponse(intake, forStaff = false) {
 export async function listOwnedIntakes(session) {
   const intakes = await prisma.mobileIntake.findMany({ where: { accountId: session.account.link.accountId },
     select: intakeDetailsSelect, orderBy: { submittedAt: "desc" }, take: 50 });
-  return intakes.map(intake => intakeToResponse(intake));
+  const ids = intakes.flatMap(intake => intake.kind === "BURIAL" && intake.referralId ? [intake.referralId] : []);
+  const beneficiaryId = session.account.beneficiaryId;
+  const referrals = beneficiaryId && ids.length ? await prisma.burialReferral.findMany({
+    where: { beneficiaryId, referralId: { in: ids } }, select: burialTrackingSelect,
+  }) : [];
+  const byId = new Map(referrals.map(referral => [referral.referralId, {
+    referralId: referral.referralId, status: referral.status, letterAvailable: letterAvailable(referral),
+  }]));
+  return intakes.map(intake => ({
+    ...intakeToResponse(intake),
+    ...(intake.kind === "BURIAL" && { referral: byId.get(intake.referralId) ?? null }),
+  }));
 }
 
 export async function submitMobileIntake(session, raw, uploads) {

@@ -86,6 +86,15 @@ export const reportRateLimiter = rateLimit({
   limit: env.reportRateLimitPer15Minutes,
 });
 
+export const burialVerificationRateLimiter = rateLimit({
+  ...commonOptions, identifier: "garantiyaid-burial-verify", limit: 30,
+});
+
+export const burialLetterRateLimiter = rateLimit({
+  ...commonOptions, identifier: "garantiyaid-burial-letter", limit: 12,
+  keyGenerator: req => req.mobileSession.account.beneficiaryId,
+});
+
 export const notificationRateLimiter = rateLimit({
   ...commonOptions,
   identifier: "garantiyaid-notifications",

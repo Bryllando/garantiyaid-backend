@@ -61,10 +61,10 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}/api/v1`;
-  async function request(endpoint, token, body, method = body ? "POST" : "GET") {
+  async function request(endpoint, token, body, method = body ? "POST" : "GET", replayKey) {
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
     if (body && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
-    if (endpoint.endsWith("/allocations") && body) headers["Idempotency-Key"] = randomUUID();
+    if (body && (endpoint.endsWith("/allocations") || endpoint.startsWith("/burial-referrals"))) headers["Idempotency-Key"] = replayKey ?? randomUUID();
     const response = await fetch(origin + endpoint, { method, headers, body: body instanceof FormData ? body : JSON.stringify(body) });
     const value = response.headers.get("content-type")?.includes("application/json") ? await response.json() : { data: await response.arrayBuffer() };
     return { status: response.status, ...value };
@@ -118,7 +118,10 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const staffCatalog = await request("/programs?acceptingApplications=true", facilitator.token);
   assert.deepEqual(staffCatalog.data.programs.map(program => program.programId).sort(), programCatalog.data.programs.map(program => program.id).sort());
   const applicationPath = "/mobile/beneficiaries/me/enrollments";
+  const referralListPath = "/mobile/beneficiaries/me/burial-referrals";
   assert.equal((await request(applicationPath, mobile, { programId })).error.code, "LINK_REQUIRED");
+  assert.equal((await request(referralListPath, mobile)).error.code, "LINK_REQUIRED");
+  assert.equal((await request(referralListPath + "/" + randomUUID() + "/letter.pdf", mobile)).error.code, "LINK_REQUIRED");
   const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }, { documentType: "BIRTH_CERTIFICATE" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true };
   const submitted = await submit(intakeInput);
   assert.equal(submitted.status, 200, JSON.stringify(submitted.error));
@@ -292,6 +295,131 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
 
   const newBeneficiaryId = created.beneficiaryId;
   const beneficiaryPath = `/beneficiaries/${newBeneficiaryId}`;
+  await t.test("burial tracking scopes referrals and issues auditable, publicly verifiable applicant copies", async tracking => {
+    const { burialVerificationCode } = await import("../src/modules/burial/burialApplicant.service.js");
+    const { attachRealtimeServer } = await import("../src/realtime/socket.js");
+    io = attachRealtimeServer(server);
+    const socket = connectSocket(origin.replace("/api/v1", "/mobile"), { transports: ["websocket"], reconnection: false, auth: { token: mobile } });
+    tracking.after(() => socket.close());
+    await once(socket, "realtime.ready", { signal: AbortSignal.timeout(5_000) });
+    const liveStatuses = [];
+    socket.on("beneficiary.updated", ({ data }) => {
+      if (data.type === "BURIAL_REFERRAL_UPDATED" && data.referralId === referral.referralId) liveStatuses.push(data.status);
+    });
+    const push = await request("/mobile/beneficiaries/me/push-device", mobile, { token: "ExpoPushToken[fixture-burial-device]", platform: "android", language: "en" }, "PUT");
+    assert.equal(push.status, 200, JSON.stringify(push.error));
+    tracking.after(() => request("/mobile/beneficiaries/me/push-device", mobile, undefined, "DELETE"));
+    const pushDevice = await prisma.beneficiaryMobilePushDevice.findFirstOrThrow({ where: { account: { link: { accountId: waiting.accountId } } } });
+    const path = `/burial-referrals/${referral.referralId}`;
+    const pdfPath = `${referralListPath}/${referral.referralId}/letter.pdf`;
+    let current = referral;
+    const advance = async (actor, action, fields = {}, key) => {
+      const result = await request(`${path}/actions`, actor.token, { version: current.version, action, ...fields }, "POST", key);
+      assert.equal(result.status, 200, JSON.stringify(result.error));
+      current = result.data.referral;
+    };
+    const list = async () => (await request(referralListPath, mobile)).data.referrals;
+    const expectUnavailable = async status => {
+      const [item] = await list();
+      assert.equal(item.status, status);
+      assert.equal(item.letterAvailable, false);
+      assert.equal((await request(pdfPath, mobile)).error.code, "LETTER_NOT_AVAILABLE");
+    };
+    assert.ok((await request("/mobile/beneficiaries/me", mobile)).data.serverFeatures.includes("burial_referrals"));
+    assert.deepEqual((await request(referralListPath, accessToken)).data.referrals, []);
+    assert.equal((await request(pdfPath, accessToken)).status, 404);
+    const [draft] = await list();
+    assert.deepEqual(Object.keys(draft).sort(), [
+      "referralId", "status", "deceasedName", "deathDate", "relationship", "receivingOffice", "createdAt",
+      "issuedAt", "closedAt", "letterReference", "letterAvailable", "intakeId",
+    ].sort());
+    assert.equal(draft.intakeId, burial.data.intake.intakeId);
+    await expectUnavailable("DRAFT");
+    await prisma.beneficiaryDocument.update({ where: { documentId: referral.attachments[0].documentId }, data: { reviewStatus: "ACCEPTED" } });
+    await advance(facilitator, "submit");
+    await expectUnavailable("IN_REVIEW");
+    await advance(dswd, "return", { note: "Internal draft review note." });
+    await expectUnavailable("NEEDS_CORRECTION");
+    await advance(facilitator, "submit");
+    const readyVersion = current.version;
+    const readyKey = randomUUID();
+    await advance(dswd, "prepare", { confirmed: true }, readyKey);
+    await expectUnavailable("READY");
+    const replay = await request(`${path}/actions`, dswd.token, { version: readyVersion, action: "prepare", confirmed: true }, "POST", readyKey);
+    assert.equal(replay.status, 200);
+    await advance(facilitator, "issue", { confirmed: true, reference: "Internal issue reference." });
+    const issued = (await list())[0];
+    assert.equal(issued.letterAvailable, true);
+    const intake = (await request("/mobile/intakes", mobile)).data.intakes.find(item => item.intakeId === draft.intakeId);
+    assert.deepEqual(intake.referral, { referralId: referral.referralId, status: "ISSUED", letterAvailable: true });
+    const pdf = await fetch(origin + pdfPath, { headers: { Authorization: `Bearer ${mobile}` } });
+    assert.equal(pdf.status, 200);
+    assert.match(pdf.headers.get("content-type"), /^application\/pdf/);
+    assert.match(pdf.headers.get("content-disposition"), /^attachment;.*BR-/);
+    assert.equal(pdf.headers.get("cache-control"), "no-store");
+    const pdfContents = Buffer.from(await pdf.arrayBuffer()).toString("latin1");
+    assert.ok(pdfContents.startsWith("%PDF-"));
+    assert.match(pdfContents, /\/Subtype \/Image/);
+    assert.match(pdfContents, /\/verify\/burial\?reference=BR-.*&code=[A-Z2-7]{10}/);
+    assert.ok((await request(path, facilitator.token)).data.referral.applicantLetterDownloadedAt);
+    assert.equal(await prisma.auditLog.count({ where: { action: "MOBILE_BURIAL_LETTER_DOWNLOADED", recordId: referral.referralId, actorType: "BENEFICIARY" } }), 1);
+    const code = burialVerificationCode(referral.referralId, current.letterHash);
+    assert.match(code, /^[A-Z2-7]{10}$/);
+    const verifyLetter = async (reference, suppliedCode) =>
+      (await request(`/burial-referrals/verify?${new URLSearchParams({ reference, code: suppliedCode })}`)).data;
+    assert.deepEqual(await verifyLetter(issued.letterReference, code), {
+      valid: true, status: "Issued", issuedDate: new Date(Date.parse(issued.issuedAt) + 8 * 3_600_000).toISOString().slice(0, 10),
+      receivingOffice: issued.receivingOffice, deceasedInitials: "BF",
+    });
+    const wrong = await verifyLetter(issued.letterReference, `${code[0] === "A" ? "B" : "A"}${code.slice(1)}`);
+    assert.deepEqual(wrong, { valid: false, status: "Not valid" });
+    assert.deepEqual(await verifyLetter(`BR-${randomUUID().toUpperCase()}`, code), wrong);
+    await prisma.burialReferral.update({ where: { referralId: referral.referralId }, data: { letterSnapshot: { ...current.letterSnapshot, purpose: "Tampered" } } });
+    const badPdf = await request(pdfPath, mobile);
+    assert.equal(badPdf.status, 409);
+    assert.equal(badPdf.error.code, "LETTER_INTEGRITY_FAILED");
+    assert.deepEqual(await verifyLetter(issued.letterReference, code), wrong);
+    await prisma.burialReferral.update({ where: { referralId: referral.referralId }, data: { letterSnapshot: current.letterSnapshot } });
+    await advance(dswd, "close", { outcome: "DECLINED_BY_OFFICE", reference: "Internal response reference.", note: "Internal office response note." });
+    await expectUnavailable("CLOSED");
+    assert.equal((await list())[0].outcome, "DECLINED_BY_OFFICE");
+    assert.equal((await verifyLetter(issued.letterReference, code)).status, "Response recorded");
+    assert.deepEqual(liveStatuses, ["READY", "ISSUED", "CLOSED"]);
+    const inbox = (await request("/mobile/beneficiaries/me/notifications", mobile)).data;
+    const notices = inbox.filter(notice => notice.notificationType === "burial_referral");
+    assert.equal(notices.length, 3);
+    assert.ok(notices.every(notice => !/approved|internal/i.test(notice.message)));
+    assert.equal(await prisma.beneficiaryMobilePushDelivery.count({ where: {
+      deviceId: pushDevice.deviceId, notificationId: { in: notices.map(notice => notice.id) },
+    } }), 3);
+    await prisma.burialReferral.update({ where: { referralId: referral.referralId }, data: { responseOutcome: "APPROVED_BY_OFFICE" } });
+    assert.equal((await list())[0].letterAvailable, true);
+    assert.equal((await request(pdfPath, mobile)).status, 200);
+  });
+
+  await t.test("Biometric records show scoped mobile evidence and send one reminder", async () => {
+    const capturedPath = `/beneficiaries/${beneficiaryId}/biometrics/mobile-face`;
+    const missingPath = `${beneficiaryPath}/biometrics/mobile-face`;
+    assert.equal((await request(capturedPath, outsider.token)).status, 404);
+    const captured = (await request(capturedPath, facilitator.token)).data;
+    assert.equal(captured.mobileLinked, true);
+    assert.equal(captured.registrationSelfie.imageRetained, false);
+    assert.equal(captured.registrationSelfie.checkResult, "MATCHED");
+    assert.equal(captured.identityStatus, "APPROVED");
+    assert.equal(captured.identityCheckedAt, null);
+    assert.equal(captured.pickupProfile.status, "ENROLLED");
+    assert.equal(captured.pickupProfile.source, "STAFF");
+    assert.equal(captured.canRequestSetup, false);
+    assert.equal((await request(`${capturedPath}/reminder`, facilitator.token, {})).error.code, "FACE_SETUP_ALREADY_SUBMITTED");
+    const missing = (await request(missingPath, facilitator.token)).data;
+    assert.equal(missing.pickupProfile.status, "NOT_ENROLLED");
+    assert.equal(missing.canRequestSetup, true);
+    assert.equal((await request(`${missingPath}/reminder`, outsider.token, {})).status, 404);
+    assert.deepEqual((await request(`${missingPath}/reminder`, facilitator.token, {})).data, { sent: true });
+    assert.deepEqual((await request(`${missingPath}/reminder`, facilitator.token, {})).data, { sent: false });
+    const inbox = (await request("/mobile/beneficiaries/me/notifications", accessToken)).data;
+    assert.equal(inbox.filter(notice => notice.notificationType === "face_setup").length, 1);
+  });
   assert.equal((await request(beneficiaryPath, admin.token)).data.beneficiary.registrationProgram.application.status, "MISSING_REQUIRED_DOCUMENTS");
   assert.equal((await request(applicationPath, accessToken, { programId })).status, 200);
   assert.equal(Object.hasOwn(linkAudit.details, "identityAutoApproved"), false);
@@ -570,7 +698,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     assert.equal(priorFace.profile.status, "enrolled");
     assert.equal(priorFace.consent.status, "active");
     const { attachRealtimeServer } = await import("../src/realtime/socket.js");
-    io = attachRealtimeServer(server);
+    io ??= attachRealtimeServer(server);
     const socketUrl = `http://127.0.0.1:${server.address().port}/mobile`;
     const socketOptions = { transports: ["websocket"], reconnection: false, forceNew: true };
     const oldSocket = connectSocket(socketUrl, { ...socketOptions, auth: { token: mobile } });

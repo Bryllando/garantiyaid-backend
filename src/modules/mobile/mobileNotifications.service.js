@@ -2,6 +2,10 @@ import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 export const BENEFICIARY_REMOVED_NOTICE = "BENEFICIARY_ACCESS_REMOVED";
 const events = {
+  BURIAL_REFERRAL_READY: ["burial_referral", "Burial referral prepared", "Andam na ang burial referral", "Your referral was prepared for signing. Check My requests for the next update.", "Giandam na ang referral para pirmahan. Susiha ang Akong mga request para sa sunod nga update."],
+  BURIAL_REFERRAL_ISSUED: ["burial_referral", "Burial referral issued", "Na-isyu na ang burial referral", "Your referral letter is available in My requests.", "Makita na ang referral letter sa Akong mga request."],
+  BURIAL_REFERRAL_CLOSED: ["burial_referral", "Burial referral closed", "Gisirado ang burial referral", "Your referral was closed. Open My requests to see the recorded outcome.", "Gisirado ang imong referral. Ablihi ang Akong mga request aron makita ang resulta."],
+  MOBILE_FACE_SETUP_REQUESTED: ["face_setup", "Complete your face setup", "Kompletoha ang face setup", "Your barangay office requested face setup. Open Profile and follow the steps under Verify your identity or Face setup for pickup.", "Gihangyo sa barangay ang face setup. Ablihi ang Profile ug sunda ang mga lakang sa pag-verify sa imong identidad o sa Face setup para sa pickup."],
   [BENEFICIARY_REMOVED_NOTICE]: ["account", "Beneficiary access removed", "Gitangtang ang access sa benepisyaryo"],
   IDENTITY_APPROVED: ["account", "Identity approved", "Naaprubahan ang imong identidad",
     "Your identity was approved. You can open your QR claim pass when you have a QR claiming schedule.",

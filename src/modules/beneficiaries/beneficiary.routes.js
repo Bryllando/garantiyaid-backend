@@ -51,6 +51,7 @@ import {
   biometricEnrollmentSchema,
 } from "../biometrics/biometric.schemas.js";
 import { uploadBiometricCapture } from "../biometrics/biometric.upload.js";
+import { getMobileFaceReview, requestMobileFaceSetup } from "../biometrics/mobileFaceReview.controller.js";
 
 const beneficiaryRoutes = Router();
 
@@ -135,6 +136,10 @@ beneficiaryRoutes.get(
   validateParams(beneficiaryIdSchema),
   getBiometricStatus,
 );
+beneficiaryRoutes.get("/:beneficiaryId/biometrics/mobile-face", authorizeRoles(...BIOMETRIC_READ_ROLES),
+  validateParams(beneficiaryIdSchema), getMobileFaceReview);
+beneficiaryRoutes.post("/:beneficiaryId/biometrics/mobile-face/reminder", authorizeRoles(...BIOMETRIC_READ_ROLES),
+  biometricRateLimiter, validateParams(beneficiaryIdSchema), requestMobileFaceSetup);
 beneficiaryRoutes.post(
   "/:beneficiaryId/biometrics/enroll",
   authorizeRoles(...BIOMETRIC_ENROLL_ROLES),
