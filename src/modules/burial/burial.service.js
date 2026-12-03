@@ -7,6 +7,7 @@ export const burialInclude = {
   issuedBy: { select: { fullName: true } }, closedBy: { select: { fullName: true } },
 };
 export const burialScope = (user) => ({ beneficiary: beneficiaryAccessScope(user) });
+export const editableBurialStatuses = ['DRAFT', 'NEEDS_CORRECTION'];
 export async function getBurial(tx, user, referralId) {
   const record = await tx.burialReferral.findFirst({ where: { referralId, ...burialScope(user) }, include: burialInclude });
   if (!record) throw new AppError(404, 'REFERRAL_NOT_FOUND', 'Burial referral was not found.');
@@ -20,7 +21,7 @@ export function assertBurialActionRole(user, action) {
 export function assertBurialTransition(record, user, action, version) {
   assertBurialActionRole(user, action);
   if (record.version !== version) throw new AppError(409, 'REFERRAL_CHANGED', 'This referral changed. Refresh it before continuing.');
-  const allowed = { edit: ['DRAFT', 'NEEDS_CORRECTION'], submit: ['DRAFT', 'NEEDS_CORRECTION'], return: ['IN_REVIEW', 'READY'], prepare: ['IN_REVIEW'], issue: ['READY'], close: ['ISSUED'] };
+  const allowed = { edit: editableBurialStatuses, submit: editableBurialStatuses, return: ['IN_REVIEW', 'READY'], prepare: ['IN_REVIEW'], issue: ['READY'], close: ['ISSUED'] };
   if (!allowed[action]?.includes(record.status)) throw new AppError(409, 'REFERRAL_STATUS_INVALID', 'This action is not available at the current referral step. Refresh the record.');
   if (['prepare', 'return'].includes(action) && record.createdById === user.userId) throw new AppError(403, 'INDEPENDENT_REVIEW_REQUIRED', 'Another authorized reviewer must review this referral.');
   if (action !== 'close' && record.beneficiary.status !== 'ACTIVE') throw new AppError(409, 'BENEFICIARY_INACTIVE', 'The applicant record must be active before continuing.');

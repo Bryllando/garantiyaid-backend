@@ -201,10 +201,14 @@ staffMobileAccountRoutes.get("/intakes", validateQuery(listSchema), asyncHandler
 }));
 
 staffMobileAccountRoutes.get("/intakes/:intakeId", validateParams(intakeParams), asyncHandler(async (req, res) => {
-  const { account: { phoneLogin, ...account }, ...intake } = await getStaffIntake(req.validatedParams.intakeId, req.staffUser,
-    { ...intakeDetailsSelect, account: { select: { ...accountSelect, phoneLogin: { select: phoneContactSelect } } } });
+  const { account: { phoneLogin, beneficiary, ...account }, ...intake } = await getStaffIntake(req.validatedParams.intakeId, req.staffUser,
+    { ...intakeDetailsSelect, account: { select: { ...accountSelect, phoneLogin: { select: phoneContactSelect },
+      beneficiary: { select: { barangay: { select: { barangayName: true, city: true } } } },
+    } } });
   const details = intake.kind === "REGISTRATION" ? registrationIntakeDetails(intake.details, phoneLogin) : intake.details;
-  res.json({ success: true, data: { intake: { ...intakeToResponse(intake, true), details, account } } });
+  res.json({ success: true, data: { intake: { ...intakeToResponse(intake, true), details, account,
+    ...(intake.kind === "BURIAL" && { applicantBarangay: beneficiary?.barangay ?? null }),
+  } } });
 }));
 
 staffMobileAccountRoutes.get("/intakes/:intakeId/documents/:fileId", validateParams(intakeParams.extend({ fileId: z.uuid() })), asyncHandler(async (req, res) => {

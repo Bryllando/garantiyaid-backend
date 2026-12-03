@@ -20,6 +20,7 @@ export const burialListSchema = z.object({
   page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20),
   beneficiaryId: z.uuid().optional(), search: z.string().trim().max(150).optional(),
   status: z.enum(['DRAFT', 'IN_REVIEW', 'NEEDS_CORRECTION', 'READY', 'ISSUED', 'CLOSED']).optional(),
+  deceasedName: text(150).optional(), deathDate: dateOnly.optional(), editableOnly: z.stringbool().optional(),
 }).strict();
 const version = z.int().positive();
 export const burialActionSchema = z.discriminatedUnion('action', [

@@ -4,22 +4,38 @@ import { AppError } from '../../utils/AppError.js';
 import { clientIpAddress } from '../../utils/clientIp.js';
 import { requireIdempotencyKey, idempotencyRequestHash, assertIdempotencyRequestMatches, findIdempotencyRecord, saveIdempotencyRecord } from '../../utils/idempotency.js';
 import { beneficiaryAccessScope } from '../beneficiaries/beneficiary.policy.js';
-import { burialInclude, burialScope, getBurial, assertBurialActionRole, assertBurialTransition, burialDocuments, burialLetterSnapshot } from './burial.service.js';
+import { burialInclude, burialScope, getBurial, assertBurialActionRole, assertBurialTransition, burialDocuments, burialLetterSnapshot, editableBurialStatuses } from './burial.service.js';
 import { burialLetterDownloadAction } from './burialApplicant.service.js';
 import { mobileNotificationMessage } from '../mobile/mobileNotifications.service.js';
 import { queueMobilePushDeliveries } from '../mobile/mobilePush.service.js';
 import { publishBeneficiaryEvent } from '../../realtime/socket.js';
 
 export const listBurialReferrals = asyncHandler(async (req, res) => {
-  const { page, pageSize, beneficiaryId, status, search } = req.validatedQuery;
-  const where = { ...burialScope(req.staffUser), ...(beneficiaryId ? { beneficiaryId } : {}), ...(status ? { status } : {}), ...(search ? { AND: search.split(/\s+/).map(term => ({ OR: [
+  const { page, pageSize, beneficiaryId, status, search, deceasedName, deathDate, editableOnly } = req.validatedQuery;
+  const where = { ...burialScope(req.staffUser), beneficiaryId,
+    status: editableOnly ? { in: editableBurialStatuses, equals: status } : status,
+    ...(deceasedName && { deceasedName: { equals: deceasedName, mode: 'insensitive' } }),
+    ...(deathDate && { deathDate: new Date(`${deathDate}T00:00:00Z`) }),
+    ...(search ? { AND: search.split(/\s+/).map(term => ({ OR: [
     { deceasedName: { contains: term, mode: 'insensitive' } }, ...['firstName', 'middleName', 'lastName'].map(field => ({ beneficiary: { [field]: { contains: term, mode: 'insensitive' } } })),
   ] })) } : {}) };
   const [referrals, total] = await Promise.all([
-    prisma.burialReferral.findMany({ where, select: { referralId: true, status: true, deceasedName: true, receivingOffice: true, createdAt: true, beneficiary: burialInclude.beneficiary }, orderBy: [{ createdAt: 'desc' }, { referralId: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.burialReferral.findMany({ where, select: { referralId: true, status: true, version: true, deceasedName: true, deathDate: true, receivingOffice: true, createdAt: true, beneficiary: burialInclude.beneficiary }, orderBy: [{ createdAt: 'desc' }, { referralId: 'desc' }], skip: (page - 1) * pageSize, take: pageSize }),
     prisma.burialReferral.count({ where }),
   ]);
   res.json({ success: true, data: { referrals, pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } } });
+});
+
+export const listBurialOfficeOptions = asyncHandler(async (req, res) => {
+  assertBurialActionRole(req.staffUser, 'create');
+  const [offices, locations] = await Promise.all([
+    prisma.burialReferral.groupBy({ by: ['receivingOffice', 'receivingAddress'], where: burialScope(req.staffUser),
+      orderBy: [{ _max: { updatedAt: 'desc' } }, { receivingOffice: 'asc' }, { receivingAddress: 'asc' }], take: 100 }),
+    prisma.barangay.findMany({ where: { isActive: true },
+      select: { barangayId: true, barangayName: true, city: true, province: true },
+      orderBy: [{ city: 'asc' }, { barangayName: 'asc' }, { province: 'asc' }] }),
+  ]);
+  res.set('Cache-Control', 'no-store').json({ success: true, data: { offices, locations } });
 });
 export const getBurialReferral = asyncHandler(async (req, res) => {
   const referral = await getBurial(prisma, req.staffUser, req.validatedParams.referralId);

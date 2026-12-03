@@ -774,9 +774,27 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const edited = await request(detailsPath, admin.token, { ...subject, ...office, purpose: "Updated synthetic walk-in request",
       attachments: [], version: created.data.referral.version }, "PATCH");
     assert.equal(edited.status, 200, JSON.stringify(edited.error));
+    const differentDate = await request(path, facilitator.token, { ...draft, deathDate: "2025-01-11" });
+    const differentPerson = await request(path, facilitator.token, { ...draft, deceasedName: "Another synthetic burial subject" });
+    assert.equal(differentDate.status, 201);
+    assert.equal(differentPerson.status, 201);
+    const choices = await request(path + "/office-options", facilitator.token);
+    assert.equal(choices.status, 200, JSON.stringify(choices.error));
+    assert.deepEqual(choices.data.offices, [{ receivingOffice: office.receivingOffice, receivingAddress: office.receivingAddress }]);
+    assert.deepEqual(choices.data.locations.map(place => place.barangayName), ["Inside", "Outside"]);
+    assert.deepEqual((await request(path + "/office-options", outsider.token)).data.offices, []);
+    assert.equal((await request(path + "/office-options", dswd.token)).status, 403);
+    const matchingPath = path + "?" + new URLSearchParams({ beneficiaryId: matchedId, deceasedName: subject.deceasedName.toUpperCase(),
+      deathDate: subject.deathDate, editableOnly: true });
+    const matching = await request(matchingPath, facilitator.token);
+    assert.deepEqual(matching.data.referrals.map(item => item.referralId), [referralId]);
+    assert.equal(matching.data.referrals[0].version, edited.data.referral.version);
+    assert.deepEqual((await request(matchingPath, outsider.token)).data.referrals, []);
     const mobile = await submit({ kind: "BURIAL", intakeId: randomUUID(), details: subject,
       documents: [{ documentType: "OTHER", documentName: "Fixture death certificate" }] }, matchedToken);
     assert.equal(mobile.status, 200);
+    const intakePath = `/mobile-account-requests/intakes/${mobile.data.intake.intakeId}`;
+    assert.deepEqual((await request(intakePath, facilitator.token)).data.intake.applicantBarangay, { barangayName: "Inside", city: "Fixture city" });
     const attach = await request(`/mobile-account-requests/intakes/${mobile.data.intake.intakeId}/burial-review`, admin.token, {
       decision: "ATTACH", referralId, revision: mobile.data.intake.revision, referralVersion: edited.data.referral.version,
     });
@@ -784,6 +802,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     const submitted = await request(`${detailsPath}/actions`, admin.token, { action: "submit", version: edited.data.referral.version + 1 });
     assert.equal(submitted.data?.referral.status, "IN_REVIEW", JSON.stringify(submitted.error));
     assert.equal(submitted.data?.referral.attachments.length, 1);
+    assert.deepEqual((await request(matchingPath, admin.token)).data.referrals, []);
     assert.equal((await request(`${detailsPath}/actions`, admin.token, { action: "prepare", version: submitted.data.referral.version, confirmed: true })).status, 403);
     const mobileTracking = (await request(referralListPath, matchedToken)).data.referrals;
     assert.ok(mobileTracking.some(item => item.referralId === referralId && item.status === "IN_REVIEW"));
