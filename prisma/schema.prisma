@@ -548,6 +548,14 @@ model BeneficiaryMobileAccount {
   @@map("beneficiary_mobile_accounts")
 }
 
+model PendingBeneficiaryFileDeletion {
+  filePath      String   @id @map("file_path") @db.VarChar(255)
+  nextAttemptAt DateTime @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+
+  @@index([nextAttemptAt])
+  @@map("pending_beneficiary_file_deletions")
+}
+
 model BeneficiaryMobileOtp {
   challengeId       String    @id @default(uuid()) @map("challenge_id") @db.Uuid
   accountId         String    @map("account_id") @db.Uuid

@@ -7,6 +7,7 @@ import prisma from "./lib/prisma.js";
 import { readinessPool } from "./lib/readiness.js";
 import { startAssistantHistoryCleanup } from "./modules/chatbot/assistantHistory.service.js";
 import { startBeneficiaryImportWorker } from "./workers/beneficiaryImport.worker.js";
+import { startBeneficiaryFileDeletionWorker } from "./modules/beneficiaries/beneficiaryFileDeletion.service.js";
 import { startProgramImportWorker } from "./workers/programImport.worker.js";
 import { startStaffImportWorker } from "./workers/staffImport.worker.js";
 import { startMobileSelfieCleanup } from "./modules/mobile/mobileIntake.service.js";
@@ -35,6 +36,7 @@ server.listen({ port: env.port, ...(env.devQuickLoginEnabled ? { host: "127.0.0.
   // A second instance must not process jobs before it can own the API port.
   void startNotificationRealtimeSubscriber();
   stopWorkers.push(startProgramImportWorker(), startStaffImportWorker(), startBeneficiaryImportWorker(), startAssistantHistoryCleanup(), startMobileSelfieCleanup());
+  stopWorkers.push(startBeneficiaryFileDeletionWorker());
   if (env.mobilePushMode === "EXPO") stopWorkers.push(startMobilePushDispatcher());
   console.log(`GarantiyAid API listening on port ${env.port}.`);
 });

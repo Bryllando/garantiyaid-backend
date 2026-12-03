@@ -7,7 +7,9 @@ import { biometricRateLimiter } from "../../middleware/rateLimit.js";
 import {
   archiveBeneficiary,
   createBeneficiary,
+  deleteBeneficiary,
   getBeneficiary,
+  getBeneficiaryDeletionPreview,
   listBeneficiaries,
   recordBiometricConsent,
   restoreBeneficiary,
@@ -15,6 +17,7 @@ import {
 } from "./beneficiary.controller.js";
 import {
   beneficiaryIdSchema,
+  beneficiaryDeletionSchema,
   beneficiaryLifecycleReasonSchema,
   beneficiaryListQuerySchema,
   createBeneficiarySchema,
@@ -91,6 +94,19 @@ beneficiaryRoutes.post(
   validateParams(beneficiaryIdSchema),
   validateBody(beneficiaryLifecycleReasonSchema),
   restoreBeneficiary,
+);
+beneficiaryRoutes.get(
+  "/:beneficiaryId/permanent-deletion",
+  authorizeRoles("SYSTEM_ADMIN"),
+  validateParams(beneficiaryIdSchema),
+  getBeneficiaryDeletionPreview,
+);
+beneficiaryRoutes.delete(
+  "/:beneficiaryId",
+  authorizeRoles("SYSTEM_ADMIN"),
+  validateParams(beneficiaryIdSchema),
+  validateBody(beneficiaryDeletionSchema),
+  deleteBeneficiary,
 );
 beneficiaryRoutes.post(
   "/:beneficiaryId/biometric-consents",

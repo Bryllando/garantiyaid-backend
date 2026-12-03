@@ -58,6 +58,10 @@ export const beneficiaryIdSchema = z.object({
 });
 
 export const beneficiaryLifecycleReasonSchema = z.object({ reason: z.string().trim().min(5).max(500) }).strict();
+export const beneficiaryDeletionSchema = beneficiaryLifecycleReasonSchema.extend({
+  confirmation: z.string().trim().min(1).max(310),
+  snapshot: z.string().regex(/^[a-f0-9]{64}$/),
+});
 
 export const createBeneficiarySchema = z.object(beneficiaryFields).strict();
 

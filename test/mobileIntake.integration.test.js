@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -572,5 +572,63 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
       assert.equal(registeredAgain.status, 201, JSON.stringify(registeredAgain.error));
       assert.notEqual((await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { contactNumber: replacementNumber } })).accountId, phone.accountId);
     });
+  });
+
+  await t.test("permanent beneficiary deletion previews and removes owned data without erasing issued or shared evidence", async () => {
+    const recordPath = `/beneficiaries/${beneficiaryId}`;
+    const previewPath = `${recordPath}/permanent-deletion`;
+    assert.equal((await request(previewPath, facilitator.token)).status, 403);
+    const loadPreview = async () => {
+      const response = await request(previewPath, admin.token);
+      assert.equal(response.status, 200, JSON.stringify(response.error));
+      return response.data.preview;
+    };
+    const body = preview => ({ reason: "Remove the synthetic duplicate beneficiary.", confirmation: preview.confirmation, snapshot: preview.snapshot });
+    await prisma.burialReferral.update({ where: { referralId: referral.referralId }, data: { status: "ISSUED" } });
+    const protectedPreview = await loadPreview();
+    assert.ok(protectedPreview.blockers.some(message => message.includes("issued burial referral")));
+    assert.equal((await request(recordPath, admin.token, body(protectedPreview), "DELETE")).error.code, "BENEFICIARY_HAS_PROTECTED_RECORDS");
+    assert.equal(await prisma.beneficiary.count({ where: { beneficiaryId } }), 1);
+    await prisma.burialReferral.update({ where: { referralId: referral.referralId }, data: { status: "DRAFT" } });
+
+    const documents = await prisma.beneficiaryDocument.findMany({ where: { beneficiaryId } });
+    const [shared, unshared] = [...new Map(documents.map(document => [document.filePath, document])).values()];
+    assert.ok(shared && unshared);
+    const otherId = created.beneficiaryId;
+    const retained = await prisma.beneficiaryDocument.create({ data: {
+      beneficiaryId: otherId, uploadedById: admin.user.userId, documentType: shared.documentType,
+      originalFileName: shared.originalFileName, mimeType: shared.mimeType, fileSize: shared.fileSize, checksum: shared.checksum, filePath: shared.filePath,
+    } });
+    const preview = await loadPreview();
+    assert.ok(preview.counts.enrollments > 0);
+    assert.ok(preview.counts.mobileSubmissions > 0);
+    assert.deepEqual(preview.blockers, []);
+    assert.equal((await request(recordPath, facilitator.token, body(preview), "DELETE")).status, 403);
+    assert.equal((await request(recordPath, admin.token, { ...body(preview), reason: "" }, "DELETE")).status, 400);
+    assert.equal((await request(recordPath, admin.token, { ...body(preview), confirmation: "DELETE another person" }, "DELETE")).status, 409);
+    await prisma.notification.create({ data: { beneficiaryId, channel: "IN_APP", notificationType: "FIXTURE", message: "Fixture notification added after preview." } });
+    assert.equal((await request(recordPath, admin.token, body(preview), "DELETE")).error.code, "BENEFICIARY_DELETION_CHANGED");
+
+    const current = await loadPreview();
+    const deleted = await request(recordPath, admin.token, body(current), "DELETE");
+    assert.equal(deleted.status, 200, JSON.stringify(deleted.error));
+    assert.equal((await request(recordPath, admin.token, body(current), "DELETE")).status, 200);
+    assert.equal((await request(recordPath, admin.token)).status, 404);
+    assert.equal(await prisma.enrollment.count({ where: { beneficiaryId } }), 0);
+    assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId } }), 0);
+    assert.equal(await prisma.biometricData.count({ where: { beneficiaryId } }), 0);
+    assert.equal(await prisma.mobileIntake.count({ where: { accountId: waiting.accountId } }), 0);
+    assert.equal(await prisma.mobileBeneficiaryAccount.count({ where: { accountId: waiting.accountId } }), 0);
+    assert.equal(await prisma.beneficiary.count({ where: { beneficiaryId: otherId } }), 1);
+    const retainedDocument = await prisma.beneficiaryDocument.findUniqueOrThrow({ where: { documentId: retained.documentId } });
+    assert.equal(retainedDocument.filePath, shared.filePath);
+    assert.equal(await prisma.auditLog.count({ where: { recordId: beneficiaryId, userId: admin.user.userId, action: "BENEFICIARY_PERMANENTLY_DELETED" } }), 1);
+    const { removeQueuedBeneficiaryFiles } = await import("../src/modules/beneficiaries/beneficiaryFileDeletion.service.js");
+    const { resolveBeneficiaryDocumentPath } = await import("../src/modules/documents/beneficiaryDocument.service.js");
+    assert.ok(await prisma.pendingBeneficiaryFileDeletion.count() > 0);
+    await removeQueuedBeneficiaryFiles();
+    await access(resolveBeneficiaryDocumentPath(shared.filePath));
+    await assert.rejects(access(resolveBeneficiaryDocumentPath(unshared.filePath)), { code: "ENOENT" });
+    assert.equal(await prisma.pendingBeneficiaryFileDeletion.count(), 0);
   });
 });

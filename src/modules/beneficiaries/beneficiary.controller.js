@@ -17,6 +17,7 @@ import { assertBiometricConsentManageAllowed } from "../biometrics/biometric.pol
 import { publishBeneficiaryEvent, leaveBeneficiaryRoom } from "../../realtime/socket.js";
 import { BENEFICIARY_REMOVED_NOTICE } from "../mobile/mobileNotifications.service.js";
 import { queueMobilePushDeliveries } from "../mobile/mobilePush.service.js";
+import { permanentlyDeleteBeneficiary, previewBeneficiaryDeletion } from "./beneficiaryDeletion.service.js";
 
 async function writeBeneficiary(operation) {
   try {
@@ -188,6 +189,19 @@ export const restoreBeneficiary = asyncHandler(async (req, res) => {
     return restored;
   });
   res.json({ success: true, data: { beneficiary } });
+});
+
+export const getBeneficiaryDeletionPreview = asyncHandler(async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const preview = await previewBeneficiaryDeletion(req.validatedParams.beneficiaryId);
+  res.status(200).json({ success: true, data: { preview } });
+});
+
+export const deleteBeneficiary = asyncHandler(async (req, res) => {
+  await permanentlyDeleteBeneficiary(req.validatedParams.beneficiaryId, req.validatedBody, {
+    userId: req.auth.userId, ipAddress: clientIpAddress(req),
+  });
+  res.status(200).json({ success: true, data: { deleted: true } });
 });
 
 export const recordBiometricConsent = asyncHandler(async (req, res) => {
