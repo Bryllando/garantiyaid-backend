@@ -269,6 +269,11 @@ test("DeepFace ArcFace output is normalized and requires exactly one face", () =
     () => parseDeepFaceRepresentation({ results: [{ embedding: rawEmbedding }, { embedding: rawEmbedding }] }),
     (error) => error.code === "BIOMETRIC_FACE_COUNT_INVALID",
   );
+  const portrait = { embedding: rawEmbedding, facial_area: { w: 90, h: 120 } };
+  assert.throws(
+    () => parseDeepFaceRepresentation({ results: [portrait, portrait] }, { selectLargestPortrait: true }),
+    (error) => error.code === "BIOMETRIC_FACE_COUNT_INVALID",
+  );
 });
 
 test("remote biometric processing allows CPU warm-up and retains ArcFace anti-spoofing", async (t) => {

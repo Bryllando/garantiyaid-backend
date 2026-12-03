@@ -51,8 +51,12 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const transport = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (String(url) !== "https://fixture.invalid/represent") return transport(url, options);
-    antiSpoofChecks.push(options.body.get("anti_spoofing"));
-    return Response.json({ results: [{ embedding, is_real: true }] });
+    const antiSpoofing = options.body.get("anti_spoofing");
+    antiSpoofChecks.push(antiSpoofing);
+    assert.equal(options.body.get("max_faces"), antiSpoofing === null ? "1" : "2");
+    const primary = { embedding, facial_area: { w: 90, h: 120 }, is_real: true };
+    const ghost = { embedding: [0, 1, ...Array(510).fill(0)], facial_area: { w: 20, h: 25 } };
+    return Response.json({ results: antiSpoofing === null ? [ghost, primary] : [primary] });
   });
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");

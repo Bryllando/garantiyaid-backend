@@ -275,14 +275,26 @@ export function normalizeBiometricEmbedding(value) {
   return validateEmbedding(numbers.map((entry) => entry / magnitude));
 }
 
-export function parseDeepFaceRepresentation(body) {
-  if (!Array.isArray(body?.results)) {
+export function parseDeepFaceRepresentation(body, { selectLargestPortrait = false } = {}) {
+  const results = body?.results;
+  if (!Array.isArray(results)) {
     throw new AppError(502, "INVALID_BIOMETRIC_PROCESSOR_RESPONSE", "The biometric processor returned an invalid result.");
   }
-  if (body.results.length !== 1) {
+  if (selectLargestPortrait && results.length > 1) {
+    // The ID's ghost portrait may appear before its main portrait in the response.
+    const portraits = results.map(result => {
+      const { w, h } = result?.facial_area ?? {};
+      const area = Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? w * h : 0;
+      return { area, embedding: result?.embedding };
+    }).sort((a, b) => b.area - a.area);
+    if (portraits.at(-1).area > 0 && portraits[0].area > portraits[1].area) {
+      return normalizeBiometricEmbedding(portraits[0].embedding);
+    }
+  }
+  if (results.length !== 1) {
     throw new AppError(422, "BIOMETRIC_FACE_COUNT_INVALID", "Show exactly one unobstructed face to the camera.");
   }
-  return normalizeBiometricEmbedding(body.results[0]?.embedding);
+  return normalizeBiometricEmbedding(results[0]?.embedding);
 }
 
 function simulatedEmbedding(buffer) {
@@ -368,7 +380,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   form.append("enforce_detection", "true");
   form.append("align", "true");
   if (requireLiveFace) form.append("anti_spoofing", "true");
-  form.append("max_faces", "2");
+  form.append("max_faces", requireLiveFace ? "2" : "1");
   try {
     const signal = AbortSignal.timeout(env.biometricRequestTimeoutMs);
     const response = await fetch(`${env.biometricServiceUrl.replace(/\/$/, "")}/represent`, {
@@ -395,7 +407,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
       }
       throw new AppError(503, "BIOMETRIC_SERVICE_UNAVAILABLE", "The biometric processor rejected or could not process the capture.");
     }
-    return parseDeepFaceRepresentation(body);
+    return parseDeepFaceRepresentation(body, { selectLargestPortrait: !requireLiveFace });
   } catch (error) {
     if (error instanceof AppError) throw error;
     throw new AppError(503, "BIOMETRIC_SERVICE_UNAVAILABLE", error.name === "TimeoutError"
