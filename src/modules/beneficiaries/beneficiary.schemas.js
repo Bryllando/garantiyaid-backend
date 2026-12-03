@@ -68,9 +68,13 @@ export const createBeneficiarySchema = z.object(beneficiaryFields).strict();
 export const updateBeneficiarySchema = z.object({
   ...beneficiaryFields,
   status: beneficiaryStatus.optional(),
+  expectedContactNumber: z.string().max(20).nullable().optional(),
 }).partial().strict().refine(
-  (value) => Object.keys(value).length > 0,
+  (value) => Object.keys(value).some(field => field !== "expectedContactNumber"),
   "At least one field must be supplied.",
+).refine(
+  (value) => value.expectedContactNumber === undefined || typeof value.contactNumber === "string",
+  "Enter the verified mobile number for a conditional contact update.",
 );
 
 export const beneficiaryListQuerySchema = z.object({

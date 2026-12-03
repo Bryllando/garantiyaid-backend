@@ -107,17 +107,28 @@ export const getBeneficiary = asyncHandler(async (req, res) => {
 });
 
 export const updateBeneficiary = asyncHandler(async (req, res) => {
-  assertBeneficiaryUpdateAllowed(req.staffUser, req.validatedBody);
+  const { expectedContactNumber, ...changes } = req.validatedBody;
+  assertBeneficiaryUpdateAllowed(req.staffUser, changes);
   const beneficiary = await writeBeneficiary(async (tx) => {
     const existingBeneficiary = await getBeneficiaryOrThrow(req.validatedParams.beneficiaryId, req.staffUser, tx);
     if (existingBeneficiary.status === "ARCHIVED") {
       throw new AppError(409, "BENEFICIARY_ARCHIVED", "This beneficiary record has been removed from active use.");
     }
-    if (req.validatedBody.barangayId) await ensureActiveBarangay(req.validatedBody.barangayId, tx);
-    await assertNoPotentialDuplicateBeneficiary({ ...existingBeneficiary, ...req.validatedBody, beneficiaryId: existingBeneficiary.beneficiaryId }, tx);
+    if (expectedContactNumber !== undefined) {
+      if (existingBeneficiary.contactNumber !== expectedContactNumber) {
+        throw new AppError(409, "BENEFICIARY_CONTACT_CHANGED", "The record’s mobile number changed. Open the beneficiary record to review it before updating.");
+      }
+      const linkedNumber = await tx.mobileBeneficiaryAccount.findFirst({ where: {
+        beneficiaryId: existingBeneficiary.beneficiaryId, status: "LINKED",
+        phoneLogin: { is: { contactNumber: changes.contactNumber, verifiedAt: { not: null }, deletedAt: null } },
+      }, select: { accountId: true } });
+      if (!linkedNumber) throw new AppError(409, "BENEFICIARY_CONTACT_CHANGED", "The linked mobile account no longer verifies this number. Review the account before updating.");
+    }
+    if (changes.barangayId) await ensureActiveBarangay(changes.barangayId, tx);
+    await assertNoPotentialDuplicateBeneficiary({ ...existingBeneficiary, ...changes, beneficiaryId: existingBeneficiary.beneficiaryId }, tx);
     const updatedBeneficiary = await tx.beneficiary.update({
       where: { beneficiaryId: existingBeneficiary.beneficiaryId },
-      data: req.validatedBody,
+      data: changes,
       select: beneficiarySelect,
     });
 
@@ -128,7 +139,7 @@ export const updateBeneficiary = asyncHandler(async (req, res) => {
         entityAffected: "BENEFICIARY",
         recordId: updatedBeneficiary.beneficiaryId,
         ipAddress: clientIpAddress(req),
-        details: { changedFields: Object.keys(req.validatedBody) },
+        details: { changedFields: Object.keys(changes) },
       },
     });
 

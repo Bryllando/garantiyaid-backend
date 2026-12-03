@@ -19,6 +19,7 @@ import { resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument
 import { createStaffNotification, publishStaffNotificationCreated } from "../staffNotifications/staffNotification.service.js";
 import { assertMobileBeneficiaryAccess, DELETED_MOBILE_LOGIN_ISSUER, lockMobileSession } from "./mobile.service.js";
 import { getMobileApplicationProgram, submitBeneficiaryEnrollment } from "./mobileEnrollment.service.js";
+import { registrationIntakeDetails } from "./mobileContact.js";
 import { mobileBiometricPolicy } from "./mobileBiometrics.service.js";
 import { burialTrackingSelect, letterAvailable } from "../burial/burialApplicant.service.js";
 import {
@@ -75,6 +76,7 @@ export async function listOwnedIntakes(session) {
   }]));
   return intakes.map(intake => ({
     ...intakeToResponse(intake),
+    ...(intake.kind === "REGISTRATION" && { details: registrationIntakeDetails(intake.details, session.account) }),
     ...(intake.kind === "BURIAL" && { referral: byId.get(intake.referralId) ?? null }),
   }));
 }
@@ -121,16 +123,24 @@ export async function submitMobileIntake(session, raw, uploads) {
         faceCheck = { result: "NOT_CHECKED", source: "PHOTO_ID" };
       } finally { buffer.fill(0); }
     }
-    const fingerprint = idempotencyRequestHash({ kind: input.kind, details: submissionDetails, ...(input.programId ? { programId: input.programId } : {}),
+    const fingerprintFor = details => idempotencyRequestHash({ kind: input.kind, details, ...(input.programId ? { programId: input.programId } : {}),
       documents: files.map(({ checksum, documentType, documentName, isPhotoId }) => ({ checksum, documentType, documentName, isPhotoId })), selfieHash: selfieHash ?? null });
+    const legacyFingerprint = registration && fingerprintFor(submissionDetails);
+    if (registration) {
+      delete submissionDetails.contactNumber;
+      delete submissionDetails.email;
+    }
+    const fingerprint = fingerprintFor(submissionDetails);
     async function saveIntake(tx) {
-      const details = { ...submissionDetails };
       const account = await lockMobileSession(tx, session);
+      const details = registration ? registrationIntakeDetails(submissionDetails, account) : { ...submissionDetails };
       assertMobileBeneficiaryAccess(account);
       if (account.link.accountId !== accountId || (!registration && intakeId === accountId)) throw conflict();
       const existing = await tx.mobileIntake.findUnique({ where: { intakeId }, select: { ...intakeDetailsSelect, accountId: true, fingerprint: true } });
       if (existing && (existing.accountId !== accountId || existing.kind !== input.kind)) throw conflict();
-      if (existing && existing.status !== "CORRECTION" && existing.fingerprint === fingerprint) return { intake: existing, notifications: [] };
+      if (existing && existing.status !== "CORRECTION" && [fingerprint, legacyFingerprint].includes(existing.fingerprint)) {
+        return { intake: registration ? { ...existing, details: registrationIntakeDetails(existing.details, account) } : existing, notifications: [] };
+      }
       if (profileChange && existing?.status === "SUBMITTED") {
         throw new AppError(409, "PROFILE_CHANGE_PENDING", "You already have a profile change request in progress.", { intakeId });
       }

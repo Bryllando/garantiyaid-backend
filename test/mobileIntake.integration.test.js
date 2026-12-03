@@ -99,6 +99,18 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const [waiting] = waitingList.data.accounts;
   assert.equal(waiting.awaitingEvidence, true);
   assert.equal(Object.hasOwn(waiting, "phoneLogin"), false);
+  const verifiedContact = { mobileNumber: contactNumber, mobileVerified: true, email: null, emailVerified: false };
+  assert.deepEqual(waiting.contact, verifiedContact);
+  const requestPath = `/mobile-account-requests/${waiting.accountId}`;
+  assert.deepEqual((await request(requestPath, facilitator.token)).data.account.contact, verifiedContact);
+  assert.equal((await request(requestPath, outsider.token)).status, 404);
+  assert.equal((await request("/mobile-account-requests?status=PENDING", outsider.token)).data.accounts.length, 0);
+  const login = await prisma.beneficiaryMobileAccount.findUniqueOrThrow({ where: { linkId: waiting.accountId } });
+  await prisma.beneficiaryMobileAccount.update({ where: { accountId: login.accountId }, data: { verifiedAt: null } });
+  const hiddenContact = { mobileNumber: null, mobileVerified: false, email: null, emailVerified: false };
+  assert.deepEqual((await request(requestPath, facilitator.token)).data.account.contact, hiddenContact);
+  assert.deepEqual((await request("/mobile-account-requests?status=PENDING", facilitator.token)).data.accounts[0].contact, hiddenContact);
+  await prisma.beneficiaryMobileAccount.update({ where: { accountId: login.accountId }, data: { verifiedAt: login.verifiedAt } });
   const decision = `/mobile-account-requests/${waiting.accountId}/decision`;
   const staffVerification = { confirmedIdentity: true, note: "Synthetic identity reviewed." };
   const earlyRegistration = await request(decision, facilitator.token, { ...staffVerification, decision: "REGISTER_AND_LINK", beneficiary: person, revision: waiting.revision });
@@ -131,7 +143,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const pickupFace = { consentGiven: true, consentVersion: "v1.0" };
   assert.ok((await request("/mobile/beneficiaries/me", mobile)).data.serverFeatures.includes("registration_face_enrollment"));
   const intakeInput = { kind: "REGISTRATION", details: person, programId, documents: [{ documentType: "VALID_ID" }, { documentType: "BIRTH_CERTIFICATE" }], photoIdIndex: 0, consentVersion: "mobile-intake-selfie-v1", consentGiven: true, pickupFace };
-  const submitted = await submit(intakeInput);
+  const submitted = await submit({ ...intakeInput, details: { ...person, contactNumber: "+639190099001", email: "unverified@example.invalid" } });
   assert.equal(submitted.status, 200, JSON.stringify(submitted.error));
   const { intakeId, files } = submitted.data.intake;
   assert.equal(intakeId, waiting.accountId);
@@ -140,6 +152,15 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(await prisma.beneficiaryDocument.count(), 0);
   assert.equal(await prisma.enrollment.count(), 0);
   assert.equal(submitted.data.intake.details.program.programId, programId);
+  assert.equal(submitted.data.intake.details.contactNumber, contactNumber);
+  assert.equal(submitted.data.intake.details.email, null);
+  const onMobile = (await request("/mobile/intakes", mobile)).data.intakes.find(item => item.intakeId === intakeId);
+  assert.equal(onMobile.details.contactNumber, contactNumber);
+  assert.equal(onMobile.details.email, null);
+  const staffIntake = (await request(route, facilitator.token)).data.intake;
+  assert.equal(staffIntake.details.contactNumber, contactNumber);
+  assert.equal(staffIntake.details.email, null);
+  assert.equal(Object.hasOwn(staffIntake.account, "phoneLogin"), false);
   assert.equal((await submit(intakeInput)).data.intake.revision, 1);
   assert.equal((await submit({ ...intakeInput, pickupFace: { ...pickupFace, consentGiven: false } })).status, 409);
   assert.equal((await request("/mobile-account-requests/summary", facilitator.token)).data.pendingCount, 1);
@@ -173,6 +194,8 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(application.status, "PENDING");
   assert.equal(receipts.find(result => result.status === 200).data.account.registrationProgram.application.enrollmentId, application.enrollmentId);
   const officialRecord = await request(`/beneficiaries/${beneficiaryId}`, facilitator.token);
+  assert.equal(officialRecord.data.beneficiary.contactNumber, contactNumber);
+  assert.equal(receipts.find(result => result.status === 200).data.contactMismatch, undefined);
   assert.equal(officialRecord.data.beneficiary.registrationProgram.programName, "Fixture application");
   assert.equal(officialRecord.data.beneficiary.registrationProgram.application.status, "PENDING");
   assert.equal(application.submittedFromMobile, true);
@@ -206,6 +229,8 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal((await prisma.biometricData.findUniqueOrThrow({ where: { beneficiaryId } })).selfEnrolled, false);
   const automaticLink = await prisma.auditLog.findFirstOrThrow({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: waiting.accountId } });
   assert.equal(automaticLink.details.identityAutoApproved, true);
+  assert.equal(automaticLink.details.contactSource, "MOBILE_VERIFIED");
+  assert.equal(automaticLink.details.contactNumber, contactNumber);
   assert.equal(automaticLink.details.faceCheckSource, "EXISTING_FACE");
   assert.equal(automaticLink.details.identityDocumentId, photoId.documentId);
   const autoNotices = (await request("/mobile/beneficiaries/me/notifications", mobile)).data;
@@ -307,6 +332,9 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   assert.equal(linkAudit.details.verificationMethod, "IN_PERSON");
   assert.equal(linkAudit.details.identityAutoApproved, true);
   assert.equal(linkAudit.details.identityCheck, "IN_PERSON");
+  assert.equal(linkAudit.details.contactSource, "MOBILE_VERIFIED");
+  assert.equal(linkAudit.details.verifiedMobileNumber, newNumber);
+  assert.equal((await prisma.beneficiary.findUniqueOrThrow({ where: { beneficiaryId: created.beneficiaryId } })).contactNumber, newNumber);
   const inPersonPhotoId = await prisma.beneficiaryDocument.findUniqueOrThrow({ where: { documentId: created.identityDocumentId } });
   assert.equal(inPersonPhotoId.reviewStatus, "ACCEPTED");
   assert.equal(inPersonPhotoId.reviewedById, admin.user.userId);
@@ -553,9 +581,15 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     facilitator.token, { revision: matchedIntake.revision });
   assert.equal(faceReview.data?.result, "MATCHED", JSON.stringify(faceReview.error));
   const registered = await request(`${matchedAccountPath}/decision`, facilitator.token, { ...staffVerification,
-    decision: "REGISTER_AND_LINK", beneficiary: matchedPerson, revision: matchedAccount.revision, intakeRevision: faceReview.data.revision });
+    decision: "REGISTER_AND_LINK", beneficiary: { ...matchedPerson, contactNumber: "0919 000 0043" },
+    revision: matchedAccount.revision, intakeRevision: faceReview.data.revision });
   assert.equal(registered.status, 200, JSON.stringify(registered.error));
   const matchedId = registered.data.account.beneficiaryId;
+  const staffContactAudit = await prisma.auditLog.findFirstOrThrow({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: matchedAccount.accountId } });
+  assert.equal(staffContactAudit.details.contactSource, "STAFF_EDIT");
+  assert.equal(staffContactAudit.details.contactNumber, "+639190000043");
+  assert.equal(staffContactAudit.details.verifiedMobileNumber, matchedNumber);
+  assert.equal((await prisma.beneficiary.findUniqueOrThrow({ where: { beneficiaryId: matchedId } })).contactNumber, "+639190000043");
   assert.equal((await request("/mobile/beneficiaries/me", matchedToken)).data.identityStatus, "APPROVED");
   assert.equal(await prisma.biometricConsent.count({ where: { beneficiaryId: matchedId } }), 0);
   assert.equal(await prisma.biometricData.count({ where: { beneficiaryId: matchedId } }), 0);
@@ -1166,6 +1200,49 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
     });
   });
 
+  await t.test("linking preserves a different official number until staff explicitly apply the verified contact", async () => {
+    const applicant = { ...person, firstName: "Verified contact", lastName: "Fixture mismatch" };
+    const recordNumber = "+639190095631";
+    const verifiedNumber = "+639170095632";
+    const { beneficiaryId: recordId } = await prisma.beneficiary.create({ data: {
+      ...applicant, birthDate: new Date(applicant.birthDate), contactNumber: recordNumber,
+    } });
+    const signup = await request("/mobile/auth/register", null, { ...applicant, contactNumber: verifiedNumber });
+    const verified = await request("/mobile/auth/otp/verify", null, { contactNumber: verifiedNumber,
+      purpose: "register", code: signup.data.developmentOtp });
+    const token = verified.data.accessToken;
+    const submitted = await submit({ ...intakeInput, details: applicant, programId: undefined, pickupFace: undefined }, token);
+    assert.equal(submitted.status, 200, JSON.stringify(submitted.error));
+    const { intakeId, revision } = submitted.data.intake;
+    const accountPath = `/mobile-account-requests/${intakeId}`;
+    const intakePath = `/mobile-account-requests/intakes/${intakeId}`;
+    const { account } = (await request(accountPath, facilitator.token)).data;
+    const checked = await request(intakePath + "/face-check", facilitator.token, { beneficiaryId: recordId, revision });
+    assert.equal(checked.data?.result, "MATCHED");
+    const approved = await request(accountPath + "/decision", facilitator.token, {
+      ...staffVerification, decision: "LINK", beneficiaryId: recordId, revision: account.revision, intakeRevision: checked.data.revision,
+    });
+    assert.equal(approved.status, 200, JSON.stringify(approved.error));
+    assert.deepEqual(approved.data.contactMismatch, { record: recordNumber, mobile: verifiedNumber });
+    const officialPath = `/beneficiaries/${recordId}`;
+    const readNumber = async () => (await request(officialPath, facilitator.token)).data.beneficiary.contactNumber;
+    assert.equal(await readNumber(), recordNumber);
+    const reviewAudit = await prisma.auditLog.findFirstOrThrow({ where: { action: "MOBILE_ACCOUNT_LINKED", recordId: intakeId } });
+    assert.equal(reviewAudit.details.contactSource, "EXISTING_RECORD");
+    assert.equal(reviewAudit.details.contactNumber, recordNumber);
+    assert.equal(reviewAudit.details.verifiedMobileNumber, verifiedNumber);
+    const change = { contactNumber: verifiedNumber, expectedContactNumber: recordNumber };
+    assert.equal((await request(officialPath, outsider.token, change, "PATCH")).status, 404);
+    const stale = await request(officialPath, facilitator.token, { ...change, expectedContactNumber: null }, "PATCH");
+    assert.equal(stale.error.code, "BENEFICIARY_CONTACT_CHANGED");
+    const wrongMobile = await request(officialPath, facilitator.token, { ...change, contactNumber: "+639190095633" }, "PATCH");
+    assert.equal(wrongMobile.error.code, "BENEFICIARY_CONTACT_CHANGED");
+    assert.equal(await readNumber(), recordNumber);
+    const changed = await request(officialPath, facilitator.token, change, "PATCH");
+    assert.equal(changed.data?.beneficiary.contactNumber, verifiedNumber, JSON.stringify(changed.error));
+    const updateAudit = await prisma.auditLog.findFirstOrThrow({ where: { action: "BENEFICIARY_UPDATED", recordId } });
+    assert.deepEqual(updateAudit.details.changedFields, ["contactNumber"]);
+  });
   await t.test("permanent beneficiary deletion previews and removes owned data without erasing issued or shared evidence", async () => {
     const recordPath = `/beneficiaries/${beneficiaryId}`;
     const previewPath = `${recordPath}/permanent-deletion`;

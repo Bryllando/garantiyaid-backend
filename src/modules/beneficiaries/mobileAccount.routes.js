@@ -24,6 +24,7 @@ import { DELETED_MOBILE_LOGIN_ISSUER, lockMobileAccount } from "../mobile/mobile
 import { notifyBeneficiaries } from "../mobile/mobileUpdates.service.js";
 import { getProfileChangeReview, reviewProfileChange } from "../mobile/mobileIntake.service.js";
 import { profileChangeReviewSchema, profileChangeScope } from "../mobile/profileChange.service.js";
+import { normalizeMobileContact, registrationIntakeDetails, verifiedMobileNumber } from "../mobile/mobileContact.js";
 
 const requestSchema = createBeneficiarySchema.pick({ firstName: true, middleName: true, lastName: true, birthDate: true }).extend({
   barangayId: z.uuid(), revision: z.number().int().positive().optional(),
@@ -48,11 +49,14 @@ const accountSelect = {
   accountId: true, status: true, revision: true, firstName: true, middleName: true, lastName: true,
   birthDate: true, barangayId: true, beneficiaryId: true, reviewNote: true, reviewedAt: true, createdAt: true,
 };
+const phoneContactSelect = { contactNumber: true, verifiedAt: true, deletedAt: true };
 const staffAccountSelect = { ...accountSelect, identityStatus: true, identityNote: true, identityDocumentId: true, beneficiary: { select: beneficiarySelect },
-  phoneLogin: { select: { verifiedAt: true } },
+  phoneLogin: { select: phoneContactSelect },
   intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, status: true, submittedAt: true } } };
 function staffAccountResponse({ phoneLogin, ...account }) {
-  return { ...account, phoneVerified: Boolean(phoneLogin?.verifiedAt), awaitingEvidence: account.status === "PENDING" && Boolean(phoneLogin) && account.intakes.length === 0 };
+  const mobileNumber = verifiedMobileNumber(phoneLogin);
+  return { ...account, phoneVerified: Boolean(phoneLogin?.verifiedAt), awaitingEvidence: account.status === "PENDING" && Boolean(phoneLogin) && account.intakes.length === 0,
+    contact: { mobileNumber, mobileVerified: Boolean(mobileNumber), email: null, emailVerified: false } };
 }
 const conflict = () => new AppError(409, "MOBILE_LINK_CONFLICT", "This request or beneficiary link has changed. Refresh the requests before continuing.");
 const movedAccountIssuer = "garantiyaid:transferred-login";
@@ -197,8 +201,10 @@ staffMobileAccountRoutes.get("/intakes", validateQuery(listSchema), asyncHandler
 }));
 
 staffMobileAccountRoutes.get("/intakes/:intakeId", validateParams(intakeParams), asyncHandler(async (req, res) => {
-  const { account, ...intake } = await getStaffIntake(req.validatedParams.intakeId, req.staffUser, { ...intakeDetailsSelect, account: { select: accountSelect } });
-  res.json({ success: true, data: { intake: { ...intakeToResponse(intake, true), account } } });
+  const { account: { phoneLogin, ...account }, ...intake } = await getStaffIntake(req.validatedParams.intakeId, req.staffUser,
+    { ...intakeDetailsSelect, account: { select: { ...accountSelect, phoneLogin: { select: phoneContactSelect } } } });
+  const details = intake.kind === "REGISTRATION" ? registrationIntakeDetails(intake.details, phoneLogin) : intake.details;
+  res.json({ success: true, data: { intake: { ...intakeToResponse(intake, true), details, account } } });
 }));
 
 staffMobileAccountRoutes.get("/intakes/:intakeId/documents/:fileId", validateParams(intakeParams.extend({ fileId: z.uuid() })), asyncHandler(async (req, res) => {
@@ -337,10 +343,10 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
   const scope = beneficiaryAccessScope(req.staffUser);
   const ipAddress = clientIpAddress(req);
   try {
-    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId, identityApproved } = await prisma.$transaction(async tx => {
+    const { account, registrationProgram, notifications, transferredSessions = [], mobileLoginId, identityApproved, contactMismatch } = await prisma.$transaction(async tx => {
       let { beneficiaryId } = req.validatedBody;
       const existing = await tx.mobileBeneficiaryAccount.findFirst({ where: { accountId, ...scope }, select: {
-        ...accountSelect, phoneLogin: { select: { accountId: true, verifiedAt: true } },
+        ...accountSelect, phoneLogin: { select: { accountId: true, ...phoneContactSelect } },
         intakes: { where: { kind: "REGISTRATION" }, select: { intakeId: true, kind: true, status: true, revision: true, details: true, faceCheck: true, files: true, submittedAt: true } },
       } });
       if (!existing) throw new AppError(404, "MOBILE_REQUEST_NOT_FOUND", "Mobile account request was not found.");
@@ -358,10 +364,12 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
           mobileAccount: { is: { status: "LINKED" } } }, select: { beneficiaryId: true } });
         if (!occupied) throw conflict();
       }
+      let linkTarget;
       if (decision === "LINK") {
-        const beneficiary = await tx.beneficiary.findFirst({ where: { beneficiaryId, status: "ACTIVE", ...scope }, select: { beneficiaryId: true, barangayId: true } });
-        if (!beneficiary) throw new AppError(404, "BENEFICIARY_NOT_FOUND", "An active beneficiary in your authorized area was not found.");
-        if (beneficiary.barangayId !== existing.barangayId) throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The requested barangay differs from the beneficiary record. Correct the request or verified record before linking.");
+        linkTarget = await tx.beneficiary.findFirst({ where: { beneficiaryId, status: "ACTIVE", ...scope },
+          select: { beneficiaryId: true, barangayId: true, contactNumber: true } });
+        if (!linkTarget) throw new AppError(404, "BENEFICIARY_NOT_FOUND", "An active beneficiary in your authorized area was not found.");
+        if (linkTarget.barangayId !== existing.barangayId) throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The requested barangay differs from the beneficiary record. Correct the request or verified record before linking.");
       }
       if (inPerson) {
         if (!existing.phoneLogin?.verifiedAt || !intake?.files.some(file => file.isPhotoId)) {
@@ -373,6 +381,8 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       } else if (intake && linking) {
         await assertIntakeMatch(tx, intake, beneficiaryId);
       }
+      const verifiedNumber = verifiedMobileNumber(existing.phoneLogin);
+      let contactNumber, contactSource, contactMismatch;
       if (registering) {
         if (registration.barangayId && registration.barangayId !== existing.barangayId) {
           throw new AppError(409, "MOBILE_BARANGAY_MISMATCH", "The new record must use the request's barangay. Request a correction if the barangay is wrong.");
@@ -380,9 +390,22 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
         const identityChanged = registration.birthDate.getTime() !== existing.birthDate.getTime()
           || ["firstName", "middleName", "lastName"].some(field => (registration[field] ?? null) !== existing[field]);
         if (identityChanged) await assertNoPotentialDuplicateBeneficiary(existing, tx);
-        beneficiaryId = await createBeneficiaryRecord(tx, { ...registration, barangayId: existing.barangayId }, req.staffUser, {
+        contactNumber = registration.contactNumber ?? verifiedNumber;
+        if (contactNumber) contactSource = contactNumber === verifiedNumber ? "MOBILE_VERIFIED" : "STAFF_EDIT";
+        beneficiaryId = await createBeneficiaryRecord(tx, { ...registration, barangayId: existing.barangayId, contactNumber }, req.staffUser, {
           ipAddress, source: "MOBILE_ACCOUNT_REQUEST",
         });
+      }
+      if (linkTarget && verifiedNumber) {
+        contactNumber = linkTarget.contactNumber?.trim() ? linkTarget.contactNumber : verifiedNumber;
+        if (!linkTarget.contactNumber?.trim()) {
+          await tx.beneficiary.update({ where: { beneficiaryId }, data: { contactNumber } });
+        }
+        if (normalizeMobileContact(contactNumber) === verifiedNumber) contactSource = "MOBILE_VERIFIED";
+        else {
+          contactSource = "EXISTING_RECORD";
+          contactMismatch = { record: contactNumber, mobile: verifiedNumber };
+        }
       }
       const updated = await tx.mobileBeneficiaryAccount.updateMany({
         where: { accountId, status: "PENDING", revision, ...scope },
@@ -398,6 +421,7 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       await tx.auditLog.create({ data: {
         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
+          ...(contactSource && { contactSource, contactNumber, verifiedMobileNumber: verifiedNumber }),
           ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }),
           ...(pickupFaceStatus && { pickupFaceStatus }),
           ...(identityApproved && { identityAutoApproved: true, identityDocumentId: completion.photoIdDocumentId,
@@ -405,13 +429,13 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       } });
       const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
       return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId,
-        identityApproved: identityApproved ? { beneficiaryId } : null };
+        identityApproved: identityApproved ? { beneficiaryId } : null, contactMismatch };
     }, { isolationLevel: "Serializable" });
     for (const session of transferredSessions) closeMobileSessionSockets(session.sessionId);
     publishMobileAccountUpdated(mobileLoginId);
     for (const notice of notifications) publishStaffNotificationCreated(notice);
     if (identityApproved) await notifyBeneficiaries([{ beneficiaryId: identityApproved.beneficiaryId, type: "IDENTITY_APPROVED", key: `identity:${accountId}:link` }]);
-    res.json({ success: true, data: { account: { ...account, registrationProgram } } });
+    res.json({ success: true, data: { account: { ...account, registrationProgram }, ...(contactMismatch && { contactMismatch }) } });
   } catch (error) {
     if (error.code === "P2034" || (decision === "TRANSFER" && error.code === "P2002")) throw conflict();
     if (registering && error.code === "P2002") throw new AppError(409, "POSSIBLE_DUPLICATE_BENEFICIARY", "The email or PhilSys number may belong to an existing beneficiary. Search the records before continuing.");
