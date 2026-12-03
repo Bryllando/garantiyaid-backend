@@ -149,7 +149,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const match = await request(`${route}/face-check`, facilitator.token, { revision: idMatch.data.revision, beneficiaryId });
   assert.equal(match.data.source, "EXISTING_FACE");
   assert.equal(match.data.result, "MATCHED");
-  assert.deepEqual(antiSpoofChecks, ["false", "true", "true"]);
+  assert.deepEqual(antiSpoofChecks, [null, "true", "true"]);
   const receipts = await Promise.all([1, 2].map(() => request(decision, admin.token, { ...approval, intakeRevision: match.data.revision })));
   assert.deepEqual(receipts.map(item => item.status).sort(), [200, 409]);
   assert.equal(await prisma.beneficiaryDocument.count({ where: { beneficiaryId } }), 2);
@@ -184,6 +184,7 @@ test("private mobile intake, scoped review, biometric match, and burial drafts",
   const mobileIdentityPath = "/mobile/beneficiaries/me/identity";
   const identity = await request(mobileIdentityPath, mobile, identityCapture);
   assert.equal(identity.data?.identityStatus, "MATCHED", JSON.stringify(identity.error ?? identity.data));
+  assert.deepEqual(antiSpoofChecks.slice(-2), [null, "true"]);
   const identityQueue = "/mobile-account-requests?status=LINKED&identity=MATCHED";
   assert.equal((await request(identityQueue, outsider.token)).data.accounts.length, 0);
   assert.equal((await request(identityQueue, facilitator.token)).data.accounts[0].accountId, waiting.accountId);

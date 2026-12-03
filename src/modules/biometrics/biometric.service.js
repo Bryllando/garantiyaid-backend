@@ -367,7 +367,7 @@ async function remoteRepresentation(file, requireLiveFace = true) {
   form.append("detector_backend", "opencv");
   form.append("enforce_detection", "true");
   form.append("align", "true");
-  form.append("anti_spoofing", String(requireLiveFace));
+  if (requireLiveFace) form.append("anti_spoofing", "true");
   form.append("max_faces", "2");
   try {
     const signal = AbortSignal.timeout(env.biometricRequestTimeoutMs);
