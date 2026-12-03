@@ -3,7 +3,7 @@ import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
 import { acquireBiometricEnrollmentLock, biometricProfileStatus, consentEffectiveStatus } from "../biometrics/biometric.service.js";
 import { lockMobileSession } from "./mobile.service.js";
-import { mobileFaceAccess } from "./mobileFaceEvidence.service.js";
+import { mobileFaceAccess, mobileFaceStatusSelect, pickupFaceEnrollment } from "./mobileFaceEvidence.service.js";
 
 const CONSENT_VERSION = "v1.0";
 const consentSelect = { consentId: true, consentVersion: true, consentGiven: true, consentedAt: true,
@@ -20,14 +20,14 @@ async function readStatus(session, database) {
   const beneficiaryId = session.account.beneficiaryId;
   const [consent, profile] = await Promise.all([
     database.biometricConsent.findFirst({ where: consentWhere(beneficiaryId), select: consentSelect, orderBy: consentOrder }),
-    database.biometricData.findFirst({ where: { beneficiaryId, consent: { beneficiaryId } }, select: {
-      biometricId: true, consentId: true, dataStatus: true, insightfaceModel: true, createdAt: true, lastVerifiedAt: true, selfEnrolled: true, livenessPassed: true,
-      consent: { select: { consentGiven: true, revokedAt: true, retentionUntil: true } },
-    } }),
+    database.biometricData.findFirst({ where: { beneficiaryId, consent: { beneficiaryId } }, select: mobileFaceStatusSelect }),
   ]);
   const active = consent && consentEffectiveStatus(consent) === "ACTIVE";
   const profileStatus = biometricProfileStatus(profile);
-  const { source, reason } = await mobileFaceAccess(session.account, profile, database);
+  const [{ source, reason }, enrollment] = await Promise.all([
+    mobileFaceAccess(session.account, profile, database),
+    pickupFaceEnrollment(profile, session.account.link?.accountId, database),
+  ]);
   return { enrollmentMethod: "staff_assisted", processorMode: env.biometricProcessorMode.toLowerCase(), policy: mobileBiometricPolicy(),
     selfEnrollment: { available: Boolean(source), reason: reason ?? null, ...(source && { reference: source }) },
     consent: consent ? { id: consent.consentId, version: consent.consentVersion,
@@ -38,8 +38,8 @@ async function readStatus(session, database) {
         ? "CONSENT_REQUIRED" : profileStatus).toLowerCase(),
       simulated: profile.insightfaceModel === "gya-simulated-v1",
       processorCompatible: profile.insightfaceModel === (env.biometricProcessorMode === "REMOTE" ? "ArcFace" : "gya-simulated-v1"),
-      enrolledAt: profile.createdAt.toISOString(), lastVerifiedAt: profile.lastVerifiedAt?.toISOString() ?? null,
-      selfEnrolled: profile.selfEnrolled } : null,
+      enrolledAt: enrollment.recordedAt.toISOString(), lastVerifiedAt: profile.lastVerifiedAt?.toISOString() ?? null,
+      selfEnrolled: profile.selfEnrolled, enrollmentSource: enrollment.source } : null,
   };
 }
 

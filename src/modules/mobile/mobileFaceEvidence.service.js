@@ -18,7 +18,32 @@ const countsTowardLimit = new Set(["BIOMETRIC_LIVENESS_FAILED", "BIOMETRIC_CAPTU
 const attemptSelect = { createdAt: true, action: true, details: true };
 export const mobileFaceProfileSelect = { biometricId: true, consentId: true, dataStatus: true, insightfaceModel: true, livenessPassed: true,
   consent: { select: { consentGiven: true, revokedAt: true, retentionUntil: true } } };
+export const mobileFaceStatusSelect = { ...mobileFaceProfileSelect, selfEnrolled: true, createdAt: true, lastVerifiedAt: true,
+  candidateDuplicateCases: { orderBy: { createdAt: "desc" }, take: 1, select: { duplicateCaseId: true } } };
 const liveProfile = profile => biometricProfileStatus(profile) === "ENROLLED" && profile?.insightfaceModel === "ArcFace" && profile.livenessPassed;
+
+export async function pickupFaceEnrollment(profile, accountId, database = prisma) {
+  if (!profile) return { source: null, recordedAt: null };
+  const [enrollment, registration] = await Promise.all([
+    database.auditLog.findFirst({ where: { OR: [
+      { entityAffected: "BIOMETRIC_DATA", recordId: profile.biometricId,
+        action: { in: ["BIOMETRIC_PROFILE_ENROLLED", "BIOMETRIC_PROFILE_REENROLLED"] } },
+      ...profile.candidateDuplicateCases.map(({ duplicateCaseId }) => ({
+        entityAffected: "BIOMETRIC_DUPLICATE_CASE", recordId: duplicateCaseId, action: "BIOMETRIC_POSSIBLE_DUPLICATE_FLAGGED",
+      })),
+    ] }, orderBy: latestFirst, select: attemptSelect }),
+    accountId && profile.selfEnrolled ? database.auditLog.findFirst({
+      where: { action: "MOBILE_ACCOUNT_LINKED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
+        OR: ["ENROLLED", "PENDING_DUPLICATE_REVIEW"].map(result => ({ details: { path: ["pickupFaceStatus"], equals: result } })) },
+      orderBy: latestFirst, select: { createdAt: true },
+    }) : null,
+  ]);
+  // Older enrollments only recorded the registration source on the linked account.
+  const fromRegistration = registration && enrollment && enrollment.action !== "BIOMETRIC_PROFILE_REENROLLED"
+    && enrollment.createdAt <= registration.createdAt;
+  const source = enrollment?.details.enrollmentSource ?? (profile.selfEnrolled ? (fromRegistration ? "REGISTRATION" : "MOBILE") : "STAFF");
+  return { source, recordedAt: enrollment?.createdAt ?? profile.createdAt };
+}
 
 export async function readMobileFaceAttempts(beneficiaryId, database = prisma) {
   const now = new Date();
