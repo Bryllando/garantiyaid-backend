@@ -351,19 +351,19 @@ staffMobileAccountRoutes.post("/:accountId/decision", validateParams(paramsSchem
       }
       const updated = await tx.mobileBeneficiaryAccount.updateMany({
         where: { accountId, status: "PENDING", revision, ...scope },
-        data: { status: linking ? "LINKED" : "REJECTED", beneficiaryId: linking ? beneficiaryId : null, revision: { increment: 1 }, reviewNote: registering ? null : decision === "RECOVERY" ? "Contact the barangay office for assisted account recovery using your existing record." : note, reviewedAt: new Date(), reviewedById: req.auth.userId,
-          ...(inPerson && { identityStatus: "REQUIRED" }) },
+        data: { status: linking ? "LINKED" : "REJECTED", beneficiaryId: linking ? beneficiaryId : null, revision: { increment: 1 }, reviewNote: registering ? null : decision === "RECOVERY" ? "Contact the barangay office for assisted account recovery using your existing record." : note, reviewedAt: new Date(), reviewedById: req.auth.userId },
       });
       if (updated.count !== 1) throw conflict();
       const completion = intake && linking ? await completeRegistrationIntake(tx, intake, beneficiaryId) : null;
-      const identityApproved = Boolean(completion) && !inPerson && await approveIdentityAtLink(tx, {
-        accountId, intake, photoIdDocumentId: completion.photoIdDocumentId, staffUserId: req.auth.userId });
+      const identityApproved = Boolean(completion) && await approveIdentityAtLink(tx, {
+        accountId, intake, photoIdDocumentId: completion.photoIdDocumentId, staffUserId: req.auth.userId, inPerson });
       if (intake && !linking) await finishIntake(tx, intake, "CORRECTION", { note: decision === "RECOVERY" ? "Contact the barangay office for account recovery." : note, targets: targets ?? [] });
       await tx.auditLog.create({ data: {
         userId: req.auth.userId, action: linking ? "MOBILE_ACCOUNT_LINKED" : decision === "RECOVERY" ? "MOBILE_ACCOUNT_RECOVERY_REFERRED" : "MOBILE_LINK_REJECTED", entityAffected: "MOBILE_ACCOUNT", recordId: accountId,
         ipAddress, details: { beneficiaryId: beneficiaryId ?? null, revision: revision + 1, note,
           ...(inPerson && { verificationMethod, intakeId: intake.intakeId, intakeRevision: evidenceRevision, faceCheckResult: intake.faceCheck.result }),
-          ...(identityApproved && { identityAutoApproved: true, faceCheckSource: intake.faceCheck.source, identityDocumentId: completion.photoIdDocumentId }) },
+          ...(identityApproved && { identityAutoApproved: true, identityDocumentId: completion.photoIdDocumentId,
+            ...(inPerson ? { identityCheck: "IN_PERSON" } : { faceCheckSource: intake.faceCheck.source }) }) },
       } });
       const account = await tx.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId }, select: accountSelect });
       return { account, registrationProgram: completion?.registrationProgram, notifications: completion?.notifications ?? [], mobileLoginId: existing.phoneLogin?.accountId,

@@ -297,22 +297,35 @@ export async function completeRegistrationIntake(tx, intake, beneficiaryId) {
 const portraitTypes = ["VALID_ID", "PWD_ID", "SENIOR_CITIZEN_ID"];
 
 /**
- * A link made on a MATCHED face check (live selfie vs the photo ID, or vs the saved face profile) already proves
- * who the person is, and the linking staff confirmed it. Asking for another ID and selfie after the link repeats
- * that check, so the identity is approved with the registration's photo ID. In-person links (no face check) keep
- * identityStatus REQUIRED and the app still asks for the ID and selfie.
+ * A link already proves who the person is: either the live selfie MATCHED the photo ID (or the saved face profile)
+ * and staff confirmed the record, or a System Administrator checked the original photo ID with the person at the
+ * office (inPerson). Asking for another ID and selfie after the link repeats that check, so the identity is
+ * approved with the registration's photo ID.
  */
-export async function approveIdentityAtLink(tx, { accountId, intake, photoIdDocumentId, staffUserId, now = new Date() }) {
-  if (intake?.faceCheck?.result !== "MATCHED" || !photoIdDocumentId) return false;
+export async function approveIdentityAtLink(tx, { accountId, intake, photoIdDocumentId, staffUserId, inPerson = false, now = new Date(), revision = false }) {
+  if ((!inPerson && intake?.faceCheck?.result !== "MATCHED") || !photoIdDocumentId) return false;
   const document = await tx.beneficiaryDocument.findUnique({ where: { documentId: photoIdDocumentId }, select: { documentType: true, reviewStatus: true } });
   if (!document || !portraitTypes.includes(document.documentType) || !["SUBMITTED", "ACCEPTED"].includes(document.reviewStatus)) return false;
   if (document.reviewStatus === "SUBMITTED") {
     await tx.beneficiaryDocument.update({ where: { documentId: photoIdDocumentId },
-      data: { reviewStatus: "ACCEPTED", reviewedById: staffUserId, reviewedAt: now, reviewNotes: "Accepted at mobile account linking (face check matched)." } });
+      data: { reviewStatus: "ACCEPTED", reviewedById: staffUserId, reviewedAt: now,
+        reviewNotes: inPerson ? "Accepted at mobile account linking (original ID checked in person by a System Administrator)."
+          : "Accepted at mobile account linking (face check matched)." } });
   }
   await tx.mobileBeneficiaryAccount.update({ where: { accountId },
-    data: { identityStatus: "APPROVED", identityDocumentId: photoIdDocumentId, identityNote: null } });
+    data: { identityStatus: "APPROVED", identityDocumentId: photoIdDocumentId, identityNote: null, ...(revision && { revision: { increment: 1 } }) } });
   return true;
+}
+
+/** The photo ID document a completed registration intake attached to the beneficiary record. */
+export async function intakePhotoIdDocument(database, intake, beneficiaryId) {
+  const file = Array.isArray(intake?.files) ? intake.files.find(item => item.isPhotoId) : null;
+  if (!file || !beneficiaryId) return null;
+  return database.beneficiaryDocument.findFirst({
+    where: { beneficiaryId, checksum: file.checksum, documentType: file.documentType, documentName: file.documentName,
+      reviewStatus: { in: ["SUBMITTED", "ACCEPTED"] } },
+    orderBy: { createdAt: "asc" }, select: { documentId: true },
+  });
 }
 
 export async function reviewBurialIntake(intakeId, staff, input) {

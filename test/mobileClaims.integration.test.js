@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-test("existing beneficiary → phone login → admin identity approval → one wallet credit", {
+test("existing beneficiary → phone login → automatic identity approval → one wallet credit", {
   skip: process.env.RUN_MOBILE_CLAIM_INTEGRATION !== "1",
 }, async t => {
   // Uses synthetic records in a disposable, migrated database and a transport fixture for the face service.
@@ -102,9 +102,16 @@ test("existing beneficiary → phone login → admin identity approval → one w
   assert.equal(await prisma.beneficiary.count(), before);
   assert.equal((await ok(base, accessToken)).id, beneficiaryId);
   assert.equal((await ok(base + "/overview", accessToken)).nextSchedule.distributionId, cash);
+  assert.equal((await ok(base, accessToken)).isVerified, true);
+
+  // Reproduce a legacy account that linked before face-matched links approved identity.
+  await prisma.mobileBeneficiaryAccount.update({ where: { accountId: login.linkId },
+    data: { identityStatus: "REQUIRED", identityDocumentId: null } });
   assert.equal((await request(base + "/claim-pass", accessToken, {})).status, 403);
 
   const { documentId } = await prisma.beneficiaryDocument.findFirstOrThrow({ where: { beneficiaryId, documentType: "VALID_ID" } });
+  await prisma.beneficiaryDocument.update({ where: { documentId },
+    data: { reviewStatus: "SUBMITTED", reviewedAt: null, reviewedById: null, reviewNotes: null } });
   const { policy } = await ok(base + "/biometrics", accessToken);
   const { consent } = await ok(base + "/biometric-consents", accessToken, { consentVersion: policy.version, retentionUntil: policy.retentionUntil, expectedConsentId: null });
   function selfie() {
@@ -118,15 +125,14 @@ test("existing beneficiary → phone login → admin identity approval → one w
   env.biometricProcessorMode = "REMOTE";
   assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "CORRECTION");
   matches = true;
-  assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "MATCHED");
-  assert.equal((await ok(base, accessToken)).isVerified, false);
+  // A matching live selfie verifies the linked account at once; the Admin has nothing left to approve.
+  assert.equal((await ok(base + "/identity", accessToken, selfie())).identityStatus, "APPROVED");
+  assert.equal((await ok(base, accessToken)).isVerified, true);
+  assert.equal((await prisma.beneficiaryDocument.findUniqueOrThrow({ where: { documentId } })).reviewStatus, "ACCEPTED");
   const { revision } = await prisma.mobileBeneficiaryAccount.findUniqueOrThrow({ where: { accountId: login.linkId } });
   const approval = { decision: "APPROVE", revision, note: "Reviewed the matching fixture ID." };
   assert.equal((await request(review + "/identity", dswd.token, approval)).status, 403);
   assert.equal((await request(review + "/identity", admin.token, approval)).status, 409);
-  await ok(`/beneficiaries/${beneficiaryId}/documents/${documentId}/review`, admin.token, { decision: "ACCEPTED" });
-  await ok(review + "/identity", admin.token, approval);
-  assert.equal((await ok(base, accessToken)).isVerified, true);
   const pass = await ok(base + "/claim-pass", accessToken, {});
   const claimPath = id => "/distributions/" + id + "/claims/";
   const scanned = { token: pass.claimCode };

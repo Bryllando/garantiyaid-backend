@@ -65,19 +65,30 @@ export async function submitIdentity(session, { documentId, consentId }, selfie)
       ? "The face service is unavailable. Try again later or contact staff." : error.message;
     else throw error;
   } finally { bytes?.fill(0); }
-  const identityStatus = matched ? "MATCHED" : "CORRECTION";
+  // The account is already linked by staff to an active record, so a live selfie that matches the photo ID
+  // verifies the person at once: no second review by the Admin. A selfie that does not match is returned.
+  const identityStatus = matched ? "APPROVED" : "CORRECTION";
   await prisma.$transaction(async tx => {
     await lockMobileSession(tx, session);
     if (!await tx.biometricConsent.findFirst({ where: activeConsent(beneficiaryId, consentId) })
       || !await tx.beneficiaryDocument.findFirst({ where: evidence })) throw conflict();
+    if (matched && !await tx.beneficiary.findFirst({ where: { beneficiaryId, status: "ACTIVE" }, select: { beneficiaryId: true } })) throw conflict();
     const saved = await tx.mobileBeneficiaryAccount.updateMany({
       where: { accountId: link.accountId, beneficiaryId, status: "LINKED", revision: link.revision, identityStatus: { not: "APPROVED" } },
       data: { identityStatus, identityDocumentId: documentId, identityConsentId: consentId, identityNote: matched ? null : note, revision: { increment: 1 } },
     });
     if (saved.count !== 1) throw conflict();
+    if (matched) {
+      await tx.beneficiaryDocument.updateMany({ where: { ...evidence, reviewStatus: "SUBMITTED" },
+        data: { reviewStatus: "ACCEPTED", reviewedAt: new Date(), reviewNotes: "Accepted automatically: the beneficiary's live selfie matched this photo ID." } });
+    }
     await tx.auditLog.create({ data: { actorType: "BENEFICIARY", action: "MOBILE_IDENTITY_COMPARED", entityAffected: "MOBILE_ACCOUNT",
-      recordId: link.accountId, details: { beneficiaryId, identityStatus, documentId, consentId, consentVersion: "id-selfie-v1" } } });
+      recordId: link.accountId, details: { beneficiaryId, identityStatus, documentId, consentId, consentVersion: "id-selfie-v1", ...(matched && { identityAutoApproved: true }) } } });
   }, { isolationLevel: "Serializable" });
+  if (matched) {
+    await notifyBeneficiaries([{ beneficiaryId, type: "IDENTITY_APPROVED", key: `identity:${link.accountId}:selfie:${link.revision}` }]);
+    publishBeneficiaryEvent(beneficiaryId, { type: "MOBILE_ACCOUNT_UPDATED" });
+  }
   return { identityStatus, identityNote: matched ? null : note };
 }
 
