@@ -4,6 +4,7 @@ import { env } from "../../config/env.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { flagAllocationCancellations } from "../audit/auditFlags.service.js";
 import {
   assertDistributionManageAllowed,
   assertDistributionReadAllowed,
@@ -562,12 +563,14 @@ async function transitionDistributionAllocation(req, nextStatus, action, reason)
       }
     }
 
+    const transitionRecordedAt = new Date();
     await tx.auditLog.create({
       data: {
         userId: req.auth.userId,
         action,
         entityAffected: "DISTRIBUTION_ALLOCATION",
         recordId: allocationId,
+        createdAt: transitionRecordedAt,
         ipAddress: clientIpAddress(req),
         details: {
           distributionId,
@@ -585,6 +588,7 @@ async function transitionDistributionAllocation(req, nextStatus, action, reason)
         },
       },
     });
+    if (nextStatus === "CANCELLED") await flagAllocationCancellations(tx, distribution, transitionRecordedAt);
 
     return allocationId;
   });

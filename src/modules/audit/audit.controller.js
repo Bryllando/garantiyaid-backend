@@ -1,9 +1,11 @@
 import prisma from "../../lib/prisma.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { assertAuditLogReadAllowed } from "./audit.policy.js";
+import { clientIpAddress } from "../../utils/clientIp.js";
+import { reviewAuditFlag, withAuditFlagReviews } from "./auditFlags.service.js";
 import {
   auditLogPublicSelect,
-  buildAuditLogWhere,
+  resolveAuditLogWhere,
   getAuditLogOrThrow,
   sanitizeAuditLog,
   getAuditExport,
@@ -13,7 +15,7 @@ import {
 export const listAuditLogs = asyncHandler(async (req, res) => {
   assertAuditLogReadAllowed(req.staffUser);
   const { page, pageSize, ...filters } = req.validatedQuery;
-  const where = buildAuditLogWhere(filters);
+  const where = await resolveAuditLogWhere(filters);
 
   const [auditLogs, total] = await Promise.all([
     prisma.auditLog.findMany({
@@ -29,7 +31,7 @@ export const listAuditLogs = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: {
-      auditLogs: auditLogs.map((auditLog) => sanitizeAuditLog(auditLog)),
+      auditLogs: await withAuditFlagReviews(auditLogs.map(sanitizeAuditLog)),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     },
   });
@@ -37,7 +39,7 @@ export const listAuditLogs = asyncHandler(async (req, res) => {
 
 export const getAuditLog = asyncHandler(async (req, res) => {
   assertAuditLogReadAllowed(req.staffUser);
-  const auditLog = await getAuditLogOrThrow(req.validatedParams.auditId);
+  const [auditLog] = await withAuditFlagReviews([await getAuditLogOrThrow(req.validatedParams.auditId)]);
 
   res.status(200).json({ success: true, data: { auditLog } });
 });
@@ -46,6 +48,18 @@ export const exportAuditLogs = asyncHandler(async (req, res) => {
   assertAuditLogReadAllowed(req.staffUser);
   const { page, pageSize, ...filters } = req.validatedQuery;
   const exported = await getAuditExport(filters);
-  await writeAuditLog({ userId: req.auth.userId, action: "AUDIT_LOG_PDF_DATA_EXPORTED", entityAffected: "REPORT", details: { format: "PDF", rowCount: exported.total, filters: { ...filters, dateFrom: filters.dateFrom?.toISOString() ?? null, dateTo: filters.dateTo?.toISOString() ?? null } } });
+  const { staffSearch, beneficiarySearch, distributionSearch, ...coverage } = filters;
+  await writeAuditLog({ userId: req.auth.userId, action: "AUDIT_LOG_PDF_DATA_EXPORTED", entityAffected: "REPORT", details: { format: "PDF", rowCount: exported.total, filters: { ...coverage, staffFilterApplied: Boolean(staffSearch), beneficiaryFilterApplied: Boolean(beneficiarySearch), distributionFilterApplied: Boolean(distributionSearch), dateFrom: filters.dateFrom?.toISOString() ?? null, dateTo: filters.dateTo?.toISOString() ?? null } } });
+  exported.auditLogs = await withAuditFlagReviews(exported.auditLogs);
   res.status(200).json({ success: true, data: exported });
+});
+
+export const recordAuditFlagReview = asyncHandler(async (req, res) => {
+  const review = await reviewAuditFlag({
+    auditId: req.validatedParams.auditId,
+    ...req.validatedBody,
+    userId: req.auth.userId,
+    ipAddress: clientIpAddress(req),
+  });
+  res.status(200).json({ success: true, data: { review } });
 });

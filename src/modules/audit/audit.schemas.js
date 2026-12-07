@@ -10,6 +10,8 @@ const optionalDateTime = z.preprocess(
   z.iso.datetime({ offset: true }).transform((value) => new Date(value)).optional(),
 );
 
+const optionalSearch = z.string().trim().max(100).transform(value => value || undefined).optional();
+
 export const auditLogIdSchema = z.object({
   auditId: z.uuid(),
 }).strict();
@@ -21,6 +23,9 @@ export const auditLogListQuerySchema = z.object({
   entityAffected: optionalUppercaseText(50),
   recordId: z.uuid().optional(),
   userId: z.uuid().optional(),
+  staffSearch: optionalSearch,
+  beneficiarySearch: optionalSearch,
+  distributionSearch: optionalSearch,
   dateFrom: optionalDateTime,
   dateTo: optionalDateTime,
 }).strict().superRefine((value, context) => {
@@ -32,3 +37,8 @@ export const auditLogListQuerySchema = z.object({
     });
   }
 });
+
+export const auditFlagReviewSchema = z.object({
+  outcome: z.enum(["CLEARED", "FOLLOW_UP_REQUIRED"]),
+  notes: z.string().trim().min(5).max(500),
+}).strict();

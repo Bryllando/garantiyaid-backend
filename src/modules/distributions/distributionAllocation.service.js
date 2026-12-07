@@ -327,6 +327,7 @@ export async function getDistributionAllocationMutationParentOrThrow(
     },
     select: {
       distributionId: true,
+      title: true,
       deliveryMode: true,
       programId: true,
       barangayId: true,

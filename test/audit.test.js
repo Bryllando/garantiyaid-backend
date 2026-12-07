@@ -15,6 +15,7 @@ import {
   buildAuditLogWhere,
   sanitizeAuditDetails,
   sanitizeAuditLog,
+  resolveAuditLogWhere,
 } from "../src/modules/audit/audit.service.js";
 import generated from "../src/generated/prisma/index.js";
 
@@ -100,6 +101,38 @@ test("audit log filters build an exact, inclusive Prisma query", () => {
   assert.deepEqual(buildAuditLogWhere({}), {});
 });
 
+test("audit search combines actor, beneficiary history and distribution references", async () => {
+  const distributionId = "44444444-4444-4444-8444-444444444444";
+  const data = {
+    beneficiary: { findMany: async ({ where }) => {
+      assert.equal(where.AND.length, 2);
+      return [{ beneficiaryId: recordId }];
+    } },
+    enrollment: { findMany: async ({ where }) => {
+      assert.deepEqual(where, { beneficiaryId: { in: [recordId] } });
+      return [{ enrollmentId: auditId }];
+    } },
+    distribution: { findMany: async ({ where }) => {
+      assert.equal(where.title.contains, "Food pickup");
+      return [{ distributionId }];
+    } },
+  };
+  const query = auditLogListQuerySchema.parse({
+    staffSearch: " STAFF-010 ", beneficiarySearch: "Demo Recipient",
+    distributionSearch: "Food pickup", action: "enrollment_approved",
+  });
+  const where = await resolveAuditLogWhere(query, data);
+  assert.equal(where.action, "ENROLLMENT_APPROVED");
+  assert.equal(where.AND[0].OR[0].user.is.OR[1].employeeId.contains, "STAFF-010");
+  assert.deepEqual(where.AND[1].OR, [
+    { entityAffected: "BENEFICIARY", recordId: { in: [recordId] } },
+    { details: { path: ["beneficiaryId"], equals: recordId } },
+    { entityAffected: "ENROLLMENT", recordId: { in: [auditId] } },
+  ]);
+  assert.deepEqual(where.AND[2].OR[1], { details: { path: ["distributionId"], equals: distributionId } });
+  assert.deepEqual(await resolveAuditLogWhere({ distributionSearch: distributionId }, {}), { AND: [where.AND[2]] });
+});
+
 test("audit responses recursively redact credentials, tokens, secrets, and document paths", () => {
   const details = {
     safeValue: "visible",
@@ -161,13 +194,15 @@ test("audit user selection exposes identity only and excludes authentication/con
   }
 });
 
-test("audit API route surface is strictly read-only", () => {
-  const routeMethods = auditLogRoutes.stack
+test("audit entries are read-only and the review route can append a decision", () => {
+  const routes = auditLogRoutes.stack
     .filter((layer) => layer.route)
-    .flatMap((layer) => Object.keys(layer.route.methods));
+    .map(({ route }) => ({ path: route.path, methods: Object.keys(route.methods) }));
 
-  assert.deepEqual(routeMethods, ["get", "get", "get"]);
-  for (const mutationMethod of ["post", "put", "patch", "delete"]) {
-    assert.equal(routeMethods.includes(mutationMethod), false);
-  }
+  assert.deepEqual(routes, [
+    { path: "/", methods: ["get"] },
+    { path: "/export", methods: ["get"] },
+    { path: "/:auditId", methods: ["get"] },
+    { path: "/:auditId/review", methods: ["post"] },
+  ]);
 });

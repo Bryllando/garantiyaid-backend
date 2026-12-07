@@ -1,5 +1,6 @@
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
+import { z } from "zod";
 
 const REDACTED_VALUE = "[REDACTED]";
 const SENSITIVE_DETAIL_KEYS = new Set([
@@ -142,6 +143,70 @@ export function buildAuditLogWhere({
   };
 }
 
+function matchesAuditRecord(ids, entityAffected, detailField) {
+  return {
+    OR: [
+      { entityAffected, recordId: { in: ids } },
+      ...ids.map(id => ({ details: { path: [detailField], equals: id } })),
+    ],
+  };
+}
+
+const auditSearchLimit = 25;
+const auditUuid = z.uuid();
+const contains = (value) => ({ contains: value, mode: "insensitive" });
+
+export async function resolveAuditLogWhere(filters, database = prisma) {
+  const { staffSearch, beneficiarySearch, distributionSearch } = filters;
+  const where = buildAuditLogWhere(filters);
+  const conditions = [];
+  if (staffSearch) {
+    conditions.push({ OR: [
+      { user: { is: { OR: [
+        { fullName: contains(staffSearch) }, { employeeId: contains(staffSearch) }, { username: contains(staffSearch) },
+      ] } } },
+      { details: { path: ["deletedStaffActor", "employeeId"], string_contains: staffSearch, mode: "insensitive" } },
+    ] });
+  }
+
+  if (beneficiarySearch) {
+    const records = auditUuid.safeParse(beneficiarySearch).success
+      ? [{ beneficiaryId: beneficiarySearch.toLowerCase() }]
+      : await database.beneficiary.findMany({
+        where: { AND: beneficiarySearch.split(/\s+/).map(term => ({ OR: [
+          { firstName: contains(term) }, { middleName: contains(term) }, { lastName: contains(term) },
+        ] })) },
+        select: { beneficiaryId: true },
+        take: auditSearchLimit + 1,
+      });
+    if (records.length > auditSearchLimit) throw new AppError(400, "AUDIT_SEARCH_TOO_BROAD", "Enter a more specific beneficiary name or use the record ID.");
+    const ids = records.map(({ beneficiaryId }) => beneficiaryId);
+    const enrollments = ids.length ? await database.enrollment.findMany({
+      where: { beneficiaryId: { in: ids } },
+      select: { enrollmentId: true },
+    }) : [];
+    const condition = matchesAuditRecord(ids, "BENEFICIARY", "beneficiaryId");
+    if (enrollments.length) condition.OR.push({
+      entityAffected: "ENROLLMENT", recordId: { in: enrollments.map(({ enrollmentId }) => enrollmentId) },
+    });
+    conditions.push(condition);
+  }
+
+  if (distributionSearch) {
+    const records = auditUuid.safeParse(distributionSearch).success
+      ? [{ distributionId: distributionSearch.toLowerCase() }]
+      : await database.distribution.findMany({
+        where: { title: contains(distributionSearch) },
+        select: { distributionId: true },
+        take: auditSearchLimit + 1,
+      });
+    if (records.length > auditSearchLimit) throw new AppError(400, "AUDIT_SEARCH_TOO_BROAD", "Enter a more specific distribution title or use the distribution ID.");
+    conditions.push(matchesAuditRecord(records.map(({ distributionId }) => distributionId), "DISTRIBUTION", "distributionId"));
+  }
+
+  return conditions.length ? { ...where, AND: conditions } : where;
+}
+
 export async function getAuditLogOrThrow(auditId) {
   const auditLog = await prisma.auditLog.findUnique({
     where: { auditId },
@@ -157,7 +222,7 @@ export async function getAuditLogOrThrow(auditId) {
 
 export async function getAuditExport(filters, database = prisma) {
   const auditLogs = await database.auditLog.findMany({
-    where: buildAuditLogWhere(filters),
+    where: await resolveAuditLogWhere(filters, database),
     select: auditLogPublicSelect,
     orderBy: [{ createdAt: "desc" }, { auditId: "desc" }],
   });
