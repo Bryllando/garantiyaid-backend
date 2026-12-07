@@ -59,6 +59,7 @@ import {
   reactivateDistributionAllocation,
 } from "./distributionAllocation.controller.js";
 import {
+  cancelDistributionAllocationSchema,
   createDistributionAllocationsSchema,
   distributionAllocationListQuerySchema,
   distributionAllocationParamsSchema,
@@ -250,6 +251,7 @@ distributionRoutes.post(
   "/:distributionId/allocations/:allocationId/cancel",
   authorizeRoles(...DISTRIBUTION_MANAGE_ROLES),
   validateParams(distributionAllocationParamsSchema),
+  validateBody(cancelDistributionAllocationSchema),
   cancelDistributionAllocation,
 );
 distributionRoutes.post(

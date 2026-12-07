@@ -11,14 +11,36 @@ import {
 } from "../src/modules/audit/audit.schemas.js";
 import {
   auditLogPublicSelect,
+  buildAuditChanges,
   buildAuditLogWhere,
   sanitizeAuditDetails,
   sanitizeAuditLog,
 } from "../src/modules/audit/audit.service.js";
+import generated from "../src/generated/prisma/index.js";
 
 const auditId = "11111111-1111-4111-8111-111111111111";
 const recordId = "22222222-2222-4222-8222-222222222222";
 const userId = "33333333-3333-4333-8333-333333333333";
+
+test("audit diffs compare persisted values and leave personal values out of storage", () => {
+  const before = {
+    grantAmount: new generated.Prisma.Decimal("5000.00"),
+    budgetAmount: new generated.Prisma.Decimal("25000.00"),
+    applicationEndDate: new Date("2026-12-31"),
+    contactNumber: "09123456789",
+  };
+  const after = {
+    grantAmount: new generated.Prisma.Decimal("5820.00"),
+    budgetAmount: new generated.Prisma.Decimal("25000"),
+    applicationEndDate: new Date("2026-12-31"),
+    contactNumber: "09987654321",
+  };
+  assert.deepEqual(buildAuditChanges(before, after, Object.keys(before), ["grantAmount", "budgetAmount", "applicationEndDate"]), [
+    { field: "grantAmount", before: "5000", after: "5820" },
+    { field: "contactNumber" },
+  ]);
+  assert.deepEqual(buildAuditChanges(after, after, Object.keys(after), ["grantAmount"]), []);
+});
 
 test("only System Administrators and DSWD Staff can read global audit logs", () => {
   assert.deepEqual(AUDIT_LOG_READ_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF"]);

@@ -107,6 +107,19 @@ export function sanitizeAuditLog(auditLog) {
   };
 }
 
+export function buildAuditChanges(previous, current, fields, visibleFields) {
+  const changes = [];
+  for (const field of fields) {
+    const before = JSON.stringify(previous[field] ?? null);
+    const after = JSON.stringify(current[field] ?? null);
+    if (before === after) continue;
+    changes.push(visibleFields.includes(field)
+      ? { field, before: JSON.parse(before), after: JSON.parse(after) }
+      : { field });
+  }
+  return changes;
+}
+
 export function buildAuditLogWhere({
   action,
   entityAffected,

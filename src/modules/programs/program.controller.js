@@ -3,6 +3,7 @@ import generated from "../../generated/prisma/index.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { buildAuditChanges } from "../audit/audit.service.js";
 import { philippineDate } from "../../lib/philippine-date.js";
 import { publishBeneficiaryEvent } from "../../realtime/socket.js";
 import { ELIGIBILITY_STATUSES, evaluateEnrollmentEligibility } from "../enrollments/enrollmentEligibility.service.js";
@@ -340,14 +341,18 @@ export const updateProgram = asyncHandler(async (req, res) => {
       select: programSelect,
     });
 
-    await tx.auditLog.create({
+    const changes = buildAuditChanges(existingProgram, updatedProgram, Object.keys(data), [
+      "programName", "programCode", "programType", "grantAmount", "budgetAmount",
+      "applicationStartDate", "applicationEndDate", "requiredDocumentTypes",
+    ]);
+    if (changes.length) await tx.auditLog.create({
       data: {
         userId: req.auth.userId,
         action: "PROGRAM_UPDATED",
         entityAffected: "PROGRAM",
         recordId: updatedProgram.programId,
         ipAddress: clientIpAddress(req),
-        details: { changedFields: Object.keys(data) },
+        details: { changedFields: changes.map(({ field }) => field), changes },
       },
     });
 

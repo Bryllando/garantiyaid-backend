@@ -103,6 +103,7 @@ export const distributionAllocationMutationSelect = {
   allocatedAt: true,
   createdAt: true,
   updatedAt: true,
+  beneficiary: { select: { firstName: true, middleName: true, lastName: true } },
 };
 
 export function distributionAllocationToResponse(allocation) {

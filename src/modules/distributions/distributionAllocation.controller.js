@@ -459,7 +459,7 @@ export const getDistributionAllocation = asyncHandler(async (req, res) => {
   });
 });
 
-async function transitionDistributionAllocation(req, nextStatus, action) {
+async function transitionDistributionAllocation(req, nextStatus, action, reason) {
   const { distributionId, allocationId } = req.validatedParams;
 
   return runAllocationTransaction(async (tx) => {
@@ -575,6 +575,12 @@ async function transitionDistributionAllocation(req, nextStatus, action) {
           beneficiaryId: allocation.beneficiaryId,
           previousStatus: allocation.allocationStatus,
           allocationStatus: nextStatus,
+          changes: [{ field: "allocationStatus", before: allocation.allocationStatus, after: nextStatus }],
+          ...(reason && {
+            reason,
+            beneficiaryName: [allocation.beneficiary.firstName, allocation.beneficiary.middleName, allocation.beneficiary.lastName].filter(Boolean).join(" "),
+            amount: budgetAmountString(allocation.amount),
+          }),
           ...(cancelledSchedule ? { scheduleId: cancelledSchedule.scheduleId } : {}),
         },
       },
@@ -590,6 +596,7 @@ export const cancelDistributionAllocation = asyncHandler(async (req, res) => {
     req,
     "CANCELLED",
     "DISTRIBUTION_ALLOCATION_CANCELLED",
+    req.validatedBody.reason,
   );
   const allocation = await getDistributionAllocationOrThrow(
     req.validatedParams.distributionId,

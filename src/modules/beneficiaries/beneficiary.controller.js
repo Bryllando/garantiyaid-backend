@@ -2,6 +2,7 @@ import prisma from "../../lib/prisma.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { buildAuditChanges } from "../audit/audit.service.js";
 import {
   assertNoPotentialDuplicateBeneficiary,
   beneficiarySelect,
@@ -132,14 +133,20 @@ export const updateBeneficiary = asyncHandler(async (req, res) => {
       select: beneficiarySelect,
     });
 
-    await tx.auditLog.create({
+    const auditChanges = buildAuditChanges(existingBeneficiary, updatedBeneficiary, Object.keys(changes), ["status", "barangayId"]);
+    const barangayChange = auditChanges.find(({ field }) => field === "barangayId");
+    if (barangayChange) {
+      barangayChange.before = existingBeneficiary.barangay?.barangayName ?? barangayChange.before;
+      barangayChange.after = updatedBeneficiary.barangay?.barangayName ?? barangayChange.after;
+    }
+    if (auditChanges.length) await tx.auditLog.create({
       data: {
         userId: req.auth.userId,
         action: "BENEFICIARY_UPDATED",
         entityAffected: "BENEFICIARY",
         recordId: updatedBeneficiary.beneficiaryId,
         ipAddress: clientIpAddress(req),
-        details: { changedFields: Object.keys(changes) },
+        details: { changedFields: auditChanges.map(({ field }) => field), changes: auditChanges },
       },
     });
 

@@ -48,4 +48,8 @@ export const distributionAllocationParamsSchema = z.object({
   allocationId: z.uuid(),
 }).strict();
 
+export const cancelDistributionAllocationSchema = z.object({
+  reason: z.string().trim().min(5).max(500),
+}).strict();
+
 export const idempotencyKeySchema = z.uuid();
