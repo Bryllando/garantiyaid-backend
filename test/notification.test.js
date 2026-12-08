@@ -289,6 +289,10 @@ test("confirming a notice for an invalid number records one failure and alerts s
   const staffAlerts = [];
   const audits = [];
   stub(prisma.schedule, "findUnique", async () => record);
+  stub(prisma.distribution, "findUnique", async ({ where }) => {
+    assert.deepEqual(where, { distributionId });
+    return { program: { officeId: null } };
+  });
   stub(prisma.idempotencyRecord, "findUnique", async () => replay);
   stub(prisma.idempotencyRecord, "create", async ({ data }) => { replay = data; });
   stub(prisma.notification, "findUnique", async () => saved);
@@ -319,6 +323,7 @@ test("confirming a notice for an invalid number records one failure and alerts s
   assert.equal(first.data.notifications[0].status, "FAILED");
   assert.equal(first.data.notifications[0].lastErrorCode, "INVALID_RECIPIENT");
   assert.throws(() => assertNotificationRetryable(saved), { code: "NOTIFICATION_CONTACT_REQUIRED" });
+  assert.equal(staffAlerts.length, 1);
   assert.match(staffAlerts[0].message, /update the beneficiary's registered mobile number/);
   assert.equal(audits[0].details.invalidContactCount, 1);
   assert.deepEqual(await invoke(), JSON.parse(JSON.stringify(first)));
