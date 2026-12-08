@@ -15,7 +15,7 @@ export async function insertStaffAccount(tx, req, input, passwordHash, importId)
   await tx.auditLog.create({ data: {
     userId: req.auth.userId, action: "STAFF_ACCOUNT_CREATED", entityAffected: "USER",
     recordId: user.userId, ipAddress: clientIpAddress(req),
-    details: { role: user.role, staffId: user.employeeId, ...(importId ? { importId } : {}) },
+    details: { role: user.role, staffId: user.employeeId, ...(user.officeId ? { officeId: user.officeId } : {}), ...(importId ? { importId } : {}) },
   } });
   const securityNotification = await createStaffSecurityNotification({ event: "ACCOUNT_CREATED", eventKey: user.userId, user }, tx);
   return { user, securityNotification };

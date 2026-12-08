@@ -95,7 +95,7 @@ test("facilitator reads only distribution events from the assigned barangay", ()
   assert.equal(resolveDistributionListBarangay(facilitator), barangayId);
   assert.equal(resolveDistributionListBarangay(facilitator, barangayId), barangayId);
   assert.deepEqual(distributionAccessWhere(facilitator), { barangayId });
-  assert.deepEqual(distributionAccessWhere({ role: "DSWD_STAFF" }), {});
+  assert.deepEqual(distributionAccessWhere({ role: "DSWD_STAFF" }), { program: { officeId: null } });
   assert.throws(
     () => resolveDistributionListBarangay(facilitator, otherBarangayId),
     (error) => error.statusCode === 403 && error.code === "FORBIDDEN",

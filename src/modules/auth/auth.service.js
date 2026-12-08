@@ -28,6 +28,8 @@ export const staffUserSelect = {
   mustChangePassword: true,
   totpEnabled: true,
   barangayId: true,
+  officeId: true,
+  office: { select: { officeId: true, officeCode: true, officeName: true } },
   isActive: true,
   archivedAt: true,
   createdAt: true,

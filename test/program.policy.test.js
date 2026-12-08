@@ -19,6 +19,8 @@ test("administrators and DSWD manage programs while every authenticated staff ro
     "SYSTEM_ADMIN",
     "DSWD_STAFF",
     "BARANGAY_FACILITATOR",
+    "PROGRAM_OFFICER",
+    "PROGRAM_APPROVER",
   ]);
 });
 

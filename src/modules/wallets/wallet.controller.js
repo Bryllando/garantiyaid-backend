@@ -253,7 +253,7 @@ export const listWalletTransactions = asyncHandler(async (req, res) => {
 });
 
 export const listCreditableClaims = asyncHandler(async (req, res) => {
-  assertWalletReadAllowed(req.staffUser);
+  if (req.staffUser.role !== "PROGRAM_APPROVER") assertWalletReadAllowed(req.staffUser);
   const { distributionId } = req.validatedParams;
   const { page, pageSize, search } = req.validatedQuery;
   const distribution = await getDistributionClaimParentOrThrow(distributionId, req.staffUser);
@@ -503,7 +503,7 @@ export async function settleAfterVerification(tx, req, distribution, data) {
 }
 
 export const creditVerifiedClaim = asyncHandler(async (req, res) => {
-  assertWalletManageAllowed(req.staffUser);
+  if (req.staffUser.role !== "PROGRAM_APPROVER") assertWalletManageAllowed(req.staffUser);
   const { distributionId, claimId } = req.validatedParams;
   const { description } = req.validatedBody;
   const distribution = await getDistributionClaimParentOrThrow(distributionId, req.staffUser);

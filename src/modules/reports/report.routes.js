@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authenticateStaff } from "../../middleware/authenticate.js";
+import { authenticateScopedStaff as authenticateStaff } from "../../middleware/authenticate.js";
 import { authorizeRoles } from "../../middleware/authorize.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import { reportSnapshotQuerySchema } from "./report.schemas.js";
@@ -34,7 +34,7 @@ const reportRoutes = Router();
 reportRoutes.use(authenticateStaff, reportRateLimiter);
 reportRoutes.get("/programs/:programId/beneficiaries", authorizeRoles(...DETAILED_REPORT_ROLES), validateParams(programIdSchema), getProgramBeneficiaryReport);
 reportRoutes.get("/snapshot", authorizeRoles(...DETAILED_REPORT_ROLES), validateQuery(reportSnapshotQuerySchema), getReportSnapshot);
-reportRoutes.post("/explain", authorizeRoles(...DETAILED_REPORT_ROLES), validateBody(reportSnapshotQuerySchema), explainReportSnapshot);
+reportRoutes.post("/explain", authorizeRoles("SYSTEM_ADMIN", "DSWD_STAFF"), validateBody(reportSnapshotQuerySchema), explainReportSnapshot);
 reportRoutes.get(
   "/distributions/:distributionId/summary",
   authorizeRoles(...DISTRIBUTION_SUMMARY_REPORT_ROLES),

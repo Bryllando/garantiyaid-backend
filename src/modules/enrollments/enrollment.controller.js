@@ -17,6 +17,7 @@ import {
   enrollmentAccessWhere,
   enrollmentSelect,
   getEnrollmentOrThrow,
+  enrollmentDocuments,
 } from "./enrollment.service.js";
 
 function enrollmentWithEligibility(enrollment) {
@@ -160,7 +161,7 @@ export const listEnrollments = asyncHandler(async (req, res) => {
   res.status(200).json({
     success: true,
     data: {
-      enrollments,
+      enrollments: enrollments.map(enrollmentDocuments),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     },
   });

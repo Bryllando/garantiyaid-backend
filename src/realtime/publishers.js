@@ -57,6 +57,7 @@ export async function publishDistributionUpdated(distribution, change) {
     change === "OPENED" ? notifyScheduleChange(distribution.distributionId, "OPENED") : null,
     publishInboxNotification({
       barangayId: distribution.barangayId,
+      distributionId: distribution.distributionId,
       notificationType: `DISTRIBUTION_${change}`,
       title: "Distribution update",
       message: `A distribution was ${statusLabel}. Open the workspace to review the latest details.`,
@@ -64,6 +65,8 @@ export async function publishDistributionUpdated(distribution, change) {
         SYSTEM_ADMIN: "/distributions/manage",
         DSWD_STAFF: "/dswd/live-dashboard",
         BARANGAY_FACILITATOR: "/facilitator/queue",
+        PROGRAM_OFFICER: "/reports?section=distributions",
+        PROGRAM_APPROVER: "/office/cash",
       },
       deduplicationKey: `DISTRIBUTION_${change}:${distribution.distributionId}:${new Date(distribution.updatedAt).toISOString()}`,
     }),
@@ -378,6 +381,7 @@ export async function publishNotificationLifecycle(eventName, notification, data
     const contactInvalid = ["INVALID_RECIPIENT", "MISSING_RECIPIENT"].includes(data.errorCode);
     events.push(publishInboxNotification({
       barangayId,
+      distributionId: notification.distributionId,
       notificationType: "SMS_DELIVERY_FAILED",
       title: contactInvalid ? "Beneficiary mobile number needs updating" : "SMS delivery needs attention",
       message: contactInvalid

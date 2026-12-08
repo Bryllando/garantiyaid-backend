@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authenticateStaff } from "../../middleware/authenticate.js";
+import { authenticateStaff, authenticateScopedStaff } from "../../middleware/authenticate.js";
 import { authorizeRoles } from "../../middleware/authorize.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import {
@@ -22,9 +22,12 @@ import {
 } from "./enrollment.schemas.js";
 import {
   ENROLLMENT_READ_ROLES,
-  ENROLLMENT_REVIEW_ROLES,
+  ENROLLMENT_APPROVAL_ROLES,
+  ENROLLMENT_TRIAGE_ROLES,
   ENROLLMENT_SUBMIT_ROLES,
 } from "./enrollment.policy.js";
+import { downloadOfficeEvidence, officeEvidenceParams, reviewOfficeEvidence } from "./officeEvidence.controller.js";
+import { beneficiaryDocumentReviewSchema } from "../documents/beneficiaryDocument.schemas.js";
 
 export const programEnrollmentRoutes = Router({ mergeParams: true });
 programEnrollmentRoutes.use(authenticateStaff, authorizeRoles(...ENROLLMENT_SUBMIT_ROLES));
@@ -36,7 +39,7 @@ programEnrollmentRoutes.post(
 );
 
 const enrollmentRoutes = Router();
-enrollmentRoutes.use(authenticateStaff);
+enrollmentRoutes.use(authenticateScopedStaff);
 enrollmentRoutes.get(
   "/",
   authorizeRoles(...ENROLLMENT_READ_ROLES),
@@ -51,31 +54,33 @@ enrollmentRoutes.get(
 );
 enrollmentRoutes.post(
   "/:enrollmentId/start-review",
-  authorizeRoles(...ENROLLMENT_REVIEW_ROLES),
+  authorizeRoles(...ENROLLMENT_TRIAGE_ROLES),
   validateParams(enrollmentIdSchema),
   startEnrollmentReview,
 );
 enrollmentRoutes.post(
   "/:enrollmentId/request-correction",
-  authorizeRoles(...ENROLLMENT_REVIEW_ROLES),
+  authorizeRoles(...ENROLLMENT_TRIAGE_ROLES),
   validateParams(enrollmentIdSchema),
   validateBody(enrollmentDecisionSchema),
   requestEnrollmentCorrection,
 );
 enrollmentRoutes.post(
   "/:enrollmentId/approve",
-  authorizeRoles(...ENROLLMENT_REVIEW_ROLES),
+  authorizeRoles(...ENROLLMENT_APPROVAL_ROLES),
   validateParams(enrollmentIdSchema),
   validateBody(enrollmentApprovalSchema),
   approveEnrollment,
 );
 enrollmentRoutes.post(
   "/:enrollmentId/reject",
-  authorizeRoles(...ENROLLMENT_REVIEW_ROLES),
+  authorizeRoles(...ENROLLMENT_APPROVAL_ROLES),
   validateParams(enrollmentIdSchema),
   validateBody(enrollmentDecisionSchema),
   rejectEnrollment,
 );
+enrollmentRoutes.get("/:enrollmentId/documents/:documentId/download", authorizeRoles("SYSTEM_ADMIN", "PROGRAM_OFFICER", "PROGRAM_APPROVER"), validateParams(officeEvidenceParams), downloadOfficeEvidence);
+enrollmentRoutes.post("/:enrollmentId/documents/:documentId/review", authorizeRoles("SYSTEM_ADMIN", "PROGRAM_OFFICER"), validateParams(officeEvidenceParams), validateBody(beneficiaryDocumentReviewSchema), reviewOfficeEvidence);
 enrollmentRoutes.post(
   "/:enrollmentId/resubmit",
   authorizeRoles(...ENROLLMENT_SUBMIT_ROLES),

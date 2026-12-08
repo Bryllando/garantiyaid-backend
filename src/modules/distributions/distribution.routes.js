@@ -1,5 +1,6 @@
 import { Router } from "express";
-import { authenticateStaff } from "../../middleware/authenticate.js";
+import { authenticateScopedStaff as authenticateStaff } from "../../middleware/authenticate.js";
+import { OFFICE_STAFF_ROLES } from "../offices/office.policy.js";
 import { authorizeRoles } from "../../middleware/authorize.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
 import { biometricRateLimiter, chatbotRateLimiter } from "../../middleware/rateLimit.js";
@@ -159,7 +160,7 @@ distributionRoutes.post(
 );
 distributionRoutes.get(
   "/",
-  authorizeRoles(...DISTRIBUTION_READ_ROLES),
+  authorizeRoles(...DISTRIBUTION_READ_ROLES, ...OFFICE_STAFF_ROLES),
   validateQuery(distributionListQuerySchema),
   listDistributions,
 );
@@ -462,14 +463,14 @@ distributionRoutes.get(
 );
 distributionRoutes.get(
   "/:distributionId/creditable-claims",
-  authorizeRoles(...WALLET_READ_ROLES),
+  authorizeRoles(...WALLET_READ_ROLES, "PROGRAM_APPROVER"),
   validateParams(distributionIdSchema),
   validateQuery(creditableClaimListQuerySchema),
   listCreditableClaims,
 );
 distributionRoutes.post(
   "/:distributionId/claims/:claimId/credit",
-  authorizeRoles(...WALLET_MANAGE_ROLES),
+  authorizeRoles(...WALLET_MANAGE_ROLES, "PROGRAM_APPROVER"),
   validateParams(creditClaimParamsSchema),
   validateBody(creditClaimSchema),
   creditVerifiedClaim,
@@ -496,7 +497,7 @@ distributionRoutes.get(
 );
 distributionRoutes.get(
   "/:distributionId",
-  authorizeRoles(...DISTRIBUTION_READ_ROLES),
+  authorizeRoles(...DISTRIBUTION_READ_ROLES, ...OFFICE_STAFF_ROLES),
   validateParams(distributionIdSchema),
   getDistribution,
 );

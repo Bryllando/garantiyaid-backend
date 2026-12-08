@@ -1,4 +1,5 @@
 import prisma from "../../lib/prisma.js";
+import { programOwnershipWhere } from "../offices/office.policy.js";
 import { AppError } from "../../utils/AppError.js";
 import { createProgramCriterionSchema } from "./program.schemas.js";
 
@@ -19,6 +20,8 @@ export const programSelect = {
   programName: true,
   programCode: true,
   programType: true,
+  officeId: true,
+  office: { select: { officeId: true, officeCode: true, officeName: true } },
   description: true,
   grantAmount: true,
   budgetAmount: true,
@@ -47,9 +50,9 @@ export const programSelect = {
   },
 };
 
-export async function getProgramOrThrow(programId, _staffUser, database = prisma) {
+export async function getProgramOrThrow(programId, staffUser, database = prisma) {
   const program = await database.program.findFirst({
-    where: { programId },
+    where: { programId, ...programOwnershipWhere(staffUser) },
     select: programSelect,
   });
 

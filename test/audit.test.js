@@ -4,6 +4,7 @@ import auditLogRoutes from "../src/modules/audit/audit.routes.js";
 import {
   AUDIT_LOG_READ_ROLES,
   assertAuditLogReadAllowed,
+  auditAccessWhere,
 } from "../src/modules/audit/audit.policy.js";
 import {
   auditLogIdSchema,
@@ -43,8 +44,11 @@ test("audit diffs compare persisted values and leave personal values out of stor
   assert.deepEqual(buildAuditChanges(after, after, Object.keys(after), ["grantAmount"]), []);
 });
 
-test("only System Administrators and DSWD Staff can read global audit logs", () => {
-  assert.deepEqual(AUDIT_LOG_READ_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF"]);
+test("audit access follows office ownership and preserves global access for administrators", () => {
+  assert.deepEqual(AUDIT_LOG_READ_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF", "PROGRAM_OFFICER", "PROGRAM_APPROVER"]);
+  assert.deepEqual(auditAccessWhere({ role: "SYSTEM_ADMIN" }), {});
+  assert.deepEqual(auditAccessWhere({ role: "PROGRAM_OFFICER", officeId: recordId }), { program: { officeId: recordId } });
+  assert.deepEqual(auditAccessWhere({ role: "DSWD_STAFF" }), { OR: [{ programId: null }, { program: { officeId: null } }] });
   assert.doesNotThrow(() => assertAuditLogReadAllowed({ role: "SYSTEM_ADMIN" }));
   assert.doesNotThrow(() => assertAuditLogReadAllowed({ role: "DSWD_STAFF" }));
   assert.throws(

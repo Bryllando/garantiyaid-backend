@@ -27,13 +27,15 @@ test('each named Other requirement needs its own submitted and accepted document
   assert.throws(() => assertRequiredDocuments(program, [{ documentType: 'OTHER', reviewStatus: 'ACCEPTED' }]), error => error.details.missingOtherDocumentNames.length === 2);
 });
 
-test("all staff submit, administrators and DSWD review, and all staff roles can read enrollments", () => {
+test("staff enrollment roles distinguish submission, review and read access", () => {
   assert.deepEqual(ENROLLMENT_SUBMIT_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF", "BARANGAY_FACILITATOR"]);
   assert.deepEqual(ENROLLMENT_REVIEW_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF"]);
   assert.deepEqual(ENROLLMENT_READ_ROLES, [
     "SYSTEM_ADMIN",
     "DSWD_STAFF",
     "BARANGAY_FACILITATOR",
+    "PROGRAM_OFFICER",
+    "PROGRAM_APPROVER",
   ]);
 });
 
@@ -50,7 +52,7 @@ test("facilitator enrollment access is limited to the assigned barangay", () => 
     role: "BARANGAY_FACILITATOR",
     barangayId,
   }), { beneficiary: { barangayId } });
-  assert.deepEqual(enrollmentAccessWhere({ role: "DSWD_STAFF", barangayId: null }), {});
+  assert.deepEqual(enrollmentAccessWhere({ role: "DSWD_STAFF", barangayId: null }), { program: { officeId: null } });
   assert.throws(
     () => enrollmentAccessWhere({ role: "BARANGAY_FACILITATOR", barangayId: null }),
     (error) => error.code === "BARANGAY_ASSIGNMENT_REQUIRED",

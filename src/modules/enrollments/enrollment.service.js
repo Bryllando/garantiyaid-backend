@@ -4,6 +4,7 @@ import { philippineDate } from "../../lib/philippine-date.js";
 import { beneficiarySelect } from "../beneficiaries/beneficiary.service.js";
 import { beneficiaryDocumentSelect } from "../documents/beneficiaryDocument.service.js";
 import { programSelect } from "../programs/program.service.js";
+import { programOwnershipWhere } from "../offices/office.policy.js";
 
 const enrollmentStaffSelect = {
   userId: true,
@@ -38,11 +39,14 @@ export const enrollmentSelect = {
     },
   },
   program: { select: programSelect },
+  documentReviews: { select: { documentId: true, reviewStatus: true, reviewNotes: true } },
   submittedBy: { select: enrollmentStaffSelect },
   reviewedBy: { select: enrollmentStaffSelect },
 };
 
 export function enrollmentAccessWhere(staffUser) {
+  const ownership = programOwnershipWhere(staffUser);
+  if (Object.hasOwn(ownership, "officeId")) return { program: ownership };
   if (staffUser.role !== "BARANGAY_FACILITATOR") {
     return {};
   }
@@ -56,6 +60,27 @@ export function enrollmentAccessWhere(staffUser) {
   }
 
   return { beneficiary: { barangayId: staffUser.barangayId } };
+}
+
+export function programRequiresDocument(program, document) {
+  if (!program.requiredDocumentTypes.includes(document.documentType)) return false;
+  if (document.documentType !== "OTHER") return true;
+  const names = program.otherRequiredDocumentNames?.length ? program.otherRequiredDocumentNames
+    : program.otherRequiredDocumentName ? [program.otherRequiredDocumentName] : [];
+  const normalize = value => value?.trim().toLowerCase().replace(/\s+/g, " ");
+  return !names.length || names.some(name => normalize(name) === normalize(document.documentName));
+}
+
+export function enrollmentDocuments({ documentReviews = [], ...enrollment }) {
+  if (!enrollment.program.officeId) return enrollment;
+  const reviews = new Map(documentReviews.map(review => [review.documentId, review]));
+  const documents = enrollment.beneficiary.documents.filter(document => programRequiresDocument(enrollment.program, document)).map(document => {
+    const review = reviews.get(document.documentId);
+    const previouslyAccepted = enrollment.status === "APPROVED" && document.reviewStatus === "ACCEPTED" &&
+      document.reviewedAt && document.reviewedAt <= enrollment.reviewedAt;
+    return { ...document, reviewStatus: review?.reviewStatus ?? (previouslyAccepted ? "ACCEPTED" : "SUBMITTED"), reviewNotes: review?.reviewNotes ?? null, reviewedBy: null, reviewedById: null, reviewedAt: null };
+  });
+  return { ...enrollment, beneficiary: { ...enrollment.beneficiary, documents } };
 }
 
 export function assertIndependentReviewer(enrollment, reviewerId) {
@@ -77,7 +102,7 @@ export async function getEnrollmentOrThrow(enrollmentId, staffUser, database = p
     throw new AppError(404, "ENROLLMENT_NOT_FOUND", "Beneficiary enrollment was not found.");
   }
 
-  return enrollment;
+  return enrollmentDocuments(enrollment);
 }
 
 export function assertRequiredDocuments(program, documents, { acceptedOnly = false } = {}) {
@@ -99,7 +124,7 @@ export function assertRequiredDocuments(program, documents, { acceptedOnly = fal
       409,
       acceptedOnly ? "REQUIRED_DOCUMENTS_NOT_ACCEPTED" : "MISSING_REQUIRED_DOCUMENTS",
       acceptedOnly
-        ? "DSWD must accept every program-required beneficiary document before enrollment approval."
+        ? "The authorized reviewer must accept every program-required document before enrollment approval."
         : "Upload submitted or accepted documents for every program-required type before enrollment submission.",
       acceptedOnly
         ? { unacceptedDocumentTypes: missingDocumentTypes, ...(missingOtherDocumentNames.length ? { missingOtherDocumentNames } : {}) }

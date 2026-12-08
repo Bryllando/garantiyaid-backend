@@ -46,10 +46,11 @@ export const createStaffUser = asyncHandler(async (req, res) => {
 });
 
 export const listStaffUsers = asyncHandler(async (req, res) => {
-  const { page, pageSize, role, isActive, archived, search } = req.validatedQuery;
+  const { page, pageSize, role, officeId, isActive, archived, search } = req.validatedQuery;
   const where = {
     archivedAt: archived === "true" ? { not: null } : null,
     ...(role ? { role } : {}),
+    ...(officeId ? { officeId } : {}),
     ...(isActive ? { isActive: isActive === "true" } : {}),
     ...(search ? {
       OR: [

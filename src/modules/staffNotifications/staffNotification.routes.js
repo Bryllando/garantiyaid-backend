@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authenticateStaff } from "../../middleware/authenticate.js";
+import { authenticateScopedStaff as authenticateStaff } from "../../middleware/authenticate.js";
 import { validateParams, validateQuery } from "../../middleware/validate.js";
 import {
   listStaffNotifications,

@@ -14,14 +14,18 @@ test("a program roster uses approved enrollment without requiring a scheduled ev
   const programId = "22222222-2222-4222-8222-222222222222";
   const program = { programId, programName: "Education assistance", programCode: "EDU" };
   const beneficiary = { firstName: "María", middleName: null, lastName: "Peña", barangay: { barangayName: "Apas", city: "Cebu City" } };
-  const database = { program: { findUnique: async query => {
-    assert.deepEqual(query.where, { programId });
+  const database = expected => ({ program: { findUnique: async query => {
+    assert.deepEqual(query.where, { programId, ...expected });
     assert.deepEqual(query.select.enrollments.where, { status: "APPROVED" });
     assert.equal(query.select.enrollments.take, undefined);
     return { ...program, enrollments: [{ beneficiary, enrollmentDate: date }] };
-  } } };
-  for (const role of ["SYSTEM_ADMIN", "DSWD_STAFF"]) {
-    const result = await generateProgramBeneficiaryReport(programId, { role }, database);
+  } } });
+  for (const [staff, scope] of [
+    [{ role: "SYSTEM_ADMIN" }, {}],
+    [{ role: "DSWD_STAFF" }, { officeId: null }],
+    [{ role: "PROGRAM_OFFICER", officeId: programId }, { officeId: programId }],
+  ]) {
+    const result = await generateProgramBeneficiaryReport(programId, staff, database(scope));
     assert.equal(result.total, 1);
     assert.deepEqual(result.program, program);
     assert.deepEqual(result.beneficiaries, [{ name: "María Peña", barangay: "Apas, Cebu City", enrollmentDate: "2026-11-17" }]);

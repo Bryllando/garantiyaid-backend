@@ -77,6 +77,8 @@ export async function assertStaffLoginIdentifiersAvailable(
 const generatedStaffIdPrefixes = Object.freeze({
   DSWD_STAFF: "DSWD",
   BARANGAY_FACILITATOR: "BSTF",
+  PROGRAM_OFFICER: "PO",
+  PROGRAM_APPROVER: "PA",
 });
 
 export function formatGeneratedStaffId(role, sequenceValue) {
@@ -100,6 +102,8 @@ export async function generateStaffId(role, database) {
     ? await database.$queryRaw`SELECT nextval('dswd_staff_id_seq') AS value`
     : role === "BARANGAY_FACILITATOR"
       ? await database.$queryRaw`SELECT nextval('barangay_staff_id_seq') AS value`
+      : role === "PROGRAM_OFFICER" || role === "PROGRAM_APPROVER"
+        ? await database.$queryRaw`SELECT nextval('office_staff_id_seq') AS value`
       : null;
 
   return formatGeneratedStaffId(role, rows?.[0]?.value);
@@ -151,7 +155,7 @@ export function resolveStaffUserUpdate(existingUser, input) {
     throw new AppError(
       400,
       "USERNAME_NOT_ALLOWED",
-      "DSWD Staff sign in with their generated Staff ID and cannot have a username.",
+      "This role signs in with its generated Staff ID.",
     );
   }
 

@@ -155,7 +155,7 @@ test("facilitators are Barangay-scoped and cannot access detailed or global fina
     () => assertDetailedReportAllowed(facilitator),
     (error) => error.statusCode === 403 && error.code === "FORBIDDEN",
   );
-  assert.deepEqual(DETAILED_REPORT_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF"]);
+  assert.deepEqual(DETAILED_REPORT_ROLES, ["SYSTEM_ADMIN", "DSWD_STAFF", "PROGRAM_OFFICER", "PROGRAM_APPROVER"]);
   assert.doesNotThrow(() => assertDetailedReportAllowed({ role: "SYSTEM_ADMIN" }));
   assert.doesNotThrow(() => assertDetailedReportAllowed({ role: "DSWD_STAFF" }));
   assert.equal(canViewGlobalFinancialMetrics(facilitator), false);
@@ -404,6 +404,8 @@ function eventWithin(socket, eventName, timeoutMs = 300) {
 }
 
 test("Socket rooms isolate Barangays, sanitize payloads, and reject client-published trusted events", async () => {
+  const database = { distribution: { findUnique: async () => ({ barangayId: barangayA, program: { officeId: null } }) } };
+  const publish = (event, payload) => publishRealtimeEvent(event, payload, database);
   const httpServer = createServer(app);
   const users = {
     admin: { userId: programId, role: "SYSTEM_ADMIN", barangayId: null, isActive: true },
@@ -444,7 +446,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
     const adminEvent = eventWithin(admin, "claim.updated");
     const barangayAEvent = eventWithin(facilitatorA, "claim.updated");
     const barangayBEvent = eventWithin(facilitatorB, "claim.updated");
-    await publishRealtimeEvent("claim.updated", {
+    await publish("claim.updated", {
       distributionId,
       barangayId: barangayA,
       data: {
@@ -473,7 +475,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
       const adminUpdate = eventWithin(admin, eventName);
       const assignedUpdate = eventWithin(facilitatorA, eventName);
       const unrelatedUpdate = eventWithin(facilitatorB, eventName);
-      await publishRealtimeEvent(eventName, {
+      await publish(eventName, {
         distributionId,
         barangayId: barangayA,
         data: { change: "UPDATED", claimId: programId },
@@ -486,7 +488,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
     const adminNotificationEvent = eventWithin(admin, "notification.sent");
     const barangayANotificationEvent = eventWithin(facilitatorA, "notification.sent");
     const barangayBNotificationEvent = eventWithin(facilitatorB, "notification.sent");
-    await publishRealtimeEvent("notification.sent", {
+    await publish("notification.sent", {
       distributionId,
       barangayId: barangayA,
       data: {
@@ -510,7 +512,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
     const adminChatbotEvent = eventWithin(admin, "chatbot.session.escalated");
     const barangayAChatbotEvent = eventWithin(facilitatorA, "chatbot.session.escalated");
     const barangayBChatbotEvent = eventWithin(facilitatorB, "chatbot.session.escalated");
-    await publishRealtimeEvent("chatbot.session.escalated", {
+    await publish("chatbot.session.escalated", {
       barangayId: barangayA,
       data: {
         sessionId: programId,
@@ -533,7 +535,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
     const adminGenericChatbotEvent = eventWithin(admin, "chatbot.session.escalated");
     const dswdGenericChatbotEvent = eventWithin(dswd, "chatbot.session.escalated");
     const facilitatorGenericChatbotEvent = eventWithin(facilitatorA, "chatbot.session.escalated");
-    await publishRealtimeEvent("chatbot.session.escalated", {
+    await publish("chatbot.session.escalated", {
       data: { sessionId: programId, status: "ESCALATED" },
     });
     assert.equal((await adminGenericChatbotEvent).data.status, "ESCALATED");
@@ -544,7 +546,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
     const dswdReferralEvent = eventWithin(dswd, "chatbot.session.referred");
     const assignedReferralEvent = eventWithin(facilitatorA, "chatbot.session.referred");
     const unrelatedReferralEvent = eventWithin(facilitatorB, "chatbot.session.referred");
-    await publishRealtimeEvent("chatbot.session.referred", {
+    await publish("chatbot.session.referred", {
       barangayId: barangayA,
       data: { sessionId: programId, status: "ESCALATED" },
     });
@@ -555,7 +557,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
 
     const adminWalletEvent = eventWithin(admin, "wallet.transaction.completed");
     const facilitatorWalletEvent = eventWithin(facilitatorA, "wallet.transaction.completed");
-    await publishRealtimeEvent("wallet.transaction.completed", {
+    await publish("wallet.transaction.completed", {
       distributionId,
       barangayId: barangayA,
       data: { amount: "100.00", simulated: true, realFundsMoved: false },
@@ -566,7 +568,7 @@ test("Socket rooms isolate Barangays, sanitize payloads, and reject client-publi
     const adminPersonalEvent = eventWithin(admin, "staff.notification.created");
     const facilitatorAPersonalEvent = eventWithin(facilitatorA, "staff.notification.created");
     const facilitatorBPersonalEvent = eventWithin(facilitatorB, "staff.notification.created");
-    await publishRealtimeEvent("staff.notification.created", {
+    await publish("staff.notification.created", {
       userId: users.a.userId,
       data: { notificationId: programId },
     });

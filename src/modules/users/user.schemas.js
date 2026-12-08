@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { optionalPhilippineMobileSchema } from "../../lib/philippine-mobile.js";
+import { OFFICE_STAFF_ROLES } from "../offices/office.policy.js";
 
-const staffRoles = ["SYSTEM_ADMIN", "DSWD_STAFF", "BARANGAY_FACILITATOR"];
-const creatableStaffRoles = ["DSWD_STAFF", "BARANGAY_FACILITATOR"];
+const creatableStaffRoles = ["DSWD_STAFF", "BARANGAY_FACILITATOR", ...OFFICE_STAFF_ROLES];
+const staffRoles = ["SYSTEM_ADMIN", ...creatableStaffRoles];
 const usernameRoles = ["SYSTEM_ADMIN", "BARANGAY_FACILITATOR"];
 const username = z.string().trim().toLowerCase().min(4).max(30).regex(
   /^[a-z][a-z0-9._]{3,29}$/,
@@ -44,6 +45,7 @@ export const createStaffUserSchema = z.object({
   role: z.enum(creatableStaffRoles),
   contactNumber: optionalPhilippineMobileSchema(undefined),
   barangayId: optionalBarangayId,
+  officeId: z.uuid().optional(),
 }).strict().superRefine((value, context) => {
   if (usernameRoles.includes(value.role) && !value.username) {
     context.addIssue({
@@ -53,11 +55,11 @@ export const createStaffUserSchema = z.object({
     });
   }
 
-  if (value.role === "DSWD_STAFF" && value.username) {
+  if (!usernameRoles.includes(value.role) && value.username) {
     context.addIssue({
       code: "custom",
       path: ["username"],
-      message: "DSWD Staff sign in with their generated Staff ID and cannot have a username.",
+      message: "This role signs in with its generated Staff ID.",
     });
   }
 
@@ -75,6 +77,9 @@ export const createStaffUserSchema = z.object({
       path: ["barangayId"],
       message: "Only barangay facilitators can have a barangay assignment.",
     });
+  }
+  if (OFFICE_STAFF_ROLES.includes(value.role) !== Boolean(value.officeId)) {
+    context.addIssue({ code: "custom", path: ["officeId"], message: "An office assignment is required for Program Officers and Program Approvers only." });
   }
 });
 
@@ -97,6 +102,7 @@ export const staffUserListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
   role: z.enum(staffRoles).optional(),
+  officeId: z.uuid().optional(),
   isActive: z.enum(["true", "false"]).optional(),
   archived: z.enum(["true", "false"]).default("false"),
   search: optionalText(100),

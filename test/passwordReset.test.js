@@ -54,7 +54,7 @@ test("password-reset lookup is active-only and token state rejects used, expired
   assert.deepEqual(passwordResetLookupWhere(" dswd-0001 "), {
     isActive: true,
     archivedAt: null,
-    role: { in: ["SYSTEM_ADMIN", "DSWD_STAFF", "BARANGAY_FACILITATOR"] },
+    role: { in: ["SYSTEM_ADMIN", "DSWD_STAFF", "BARANGAY_FACILITATOR", "PROGRAM_OFFICER", "PROGRAM_APPROVER"] },
     OR: [
       { email: "dswd-0001" },
       { employeeId: "DSWD-0001" },

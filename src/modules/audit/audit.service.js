@@ -1,6 +1,8 @@
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 import { z } from "zod";
+import { auditAccessWhere } from "./audit.policy.js";
+import { programOwnershipWhere } from "../offices/office.policy.js";
 
 const REDACTED_VALUE = "[REDACTED]";
 const SENSITIVE_DETAIL_KEYS = new Set([
@@ -156,10 +158,13 @@ const auditSearchLimit = 25;
 const auditUuid = z.uuid();
 const contains = (value) => ({ contains: value, mode: "insensitive" });
 
-export async function resolveAuditLogWhere(filters, database = prisma) {
+export async function resolveAuditLogWhere(filters, database = prisma, staffUser) {
   const { staffSearch, beneficiarySearch, distributionSearch } = filters;
   const where = buildAuditLogWhere(filters);
   const conditions = [];
+  const access = auditAccessWhere(staffUser);
+  const ownership = programOwnershipWhere(staffUser);
+  if (Object.keys(access).length) conditions.push(access);
   if (staffSearch) {
     conditions.push({ OR: [
       { user: { is: { OR: [
@@ -173,7 +178,7 @@ export async function resolveAuditLogWhere(filters, database = prisma) {
     const records = auditUuid.safeParse(beneficiarySearch).success
       ? [{ beneficiaryId: beneficiarySearch.toLowerCase() }]
       : await database.beneficiary.findMany({
-        where: { AND: beneficiarySearch.split(/\s+/).map(term => ({ OR: [
+        where: { ...(Object.hasOwn(ownership, "officeId") && { enrollments: { some: { program: ownership } } }), AND: beneficiarySearch.split(/\s+/).map(term => ({ OR: [
           { firstName: contains(term) }, { middleName: contains(term) }, { lastName: contains(term) },
         ] })) },
         select: { beneficiaryId: true },
@@ -196,7 +201,7 @@ export async function resolveAuditLogWhere(filters, database = prisma) {
     const records = auditUuid.safeParse(distributionSearch).success
       ? [{ distributionId: distributionSearch.toLowerCase() }]
       : await database.distribution.findMany({
-        where: { title: contains(distributionSearch) },
+        where: { title: contains(distributionSearch), ...(Object.hasOwn(ownership, "officeId") && { program: ownership }) },
         select: { distributionId: true },
         take: auditSearchLimit + 1,
       });
@@ -207,9 +212,9 @@ export async function resolveAuditLogWhere(filters, database = prisma) {
   return conditions.length ? { ...where, AND: conditions } : where;
 }
 
-export async function getAuditLogOrThrow(auditId) {
-  const auditLog = await prisma.auditLog.findUnique({
-    where: { auditId },
+export async function getAuditLogOrThrow(auditId, staffUser) {
+  const auditLog = await prisma.auditLog.findFirst({
+    where: { auditId, ...auditAccessWhere(staffUser) },
     select: auditLogPublicSelect,
   });
 
@@ -220,9 +225,9 @@ export async function getAuditLogOrThrow(auditId) {
   return sanitizeAuditLog(auditLog);
 }
 
-export async function getAuditExport(filters, database = prisma) {
+export async function getAuditExport(filters, database = prisma, staffUser) {
   const auditLogs = await database.auditLog.findMany({
-    where: await resolveAuditLogWhere(filters, database),
+    where: await resolveAuditLogWhere(filters, database, staffUser),
     select: auditLogPublicSelect,
     orderBy: [{ createdAt: "desc" }, { auditId: "desc" }],
   });

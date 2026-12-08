@@ -1,4 +1,5 @@
 import { AppError } from "../../utils/AppError.js";
+import { programOwnershipWhere } from "../offices/office.policy.js";
 
 export const DISTRIBUTION_READ_ROLES = Object.freeze([
   "SYSTEM_ADMIN",
@@ -179,6 +180,8 @@ export function resolveDistributionListBarangay(staffUser, requestedBarangayId) 
 }
 
 export function distributionAccessWhere(staffUser) {
+  const program = programOwnershipWhere(staffUser);
+  if (Object.hasOwn(program, "officeId")) return { program };
   if (staffUser?.role !== "BARANGAY_FACILITATOR") {
     return {};
   }

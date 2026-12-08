@@ -2,6 +2,7 @@ import { distributionReconciliation } from "../distributions/distributionReconci
 import prisma from "../../lib/prisma.js";
 import { AppError } from "../../utils/AppError.js";
 import { assertDetailedReportAllowed } from "../dashboard/dashboard.policy.js";
+import { programOwnershipWhere } from "../offices/office.policy.js";
 import {
   PHILIPPINE_TIME_ZONE,
   REPORT_DISCLAIMER,
@@ -76,7 +77,7 @@ function beneficiaryName(beneficiary) {
 export async function generateProgramBeneficiaryReport(programId, staffUser, database = prisma) {
   assertDetailedReportAllowed(staffUser);
   const program = await database.program.findUnique({
-    where: { programId },
+    where: { programId, ...programOwnershipWhere(staffUser) },
     select: {
       programId: true, programCode: true, programName: true,
       enrollments: {

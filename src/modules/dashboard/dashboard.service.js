@@ -99,6 +99,7 @@ function currentPhilippineDate(now = new Date()) {
 export function buildDistributionDashboardWhere(filters, staffUser) {
   const barangayId = resolveDashboardBarangay(staffUser, filters.barangayId);
   return {
+    ...distributionAccessWhere(staffUser),
     ...(filters.distributionId ? { distributionId: filters.distributionId } : {}),
     ...(filters.programId ? { programId: filters.programId } : {}),
     ...(barangayId ? { barangayId } : {}),

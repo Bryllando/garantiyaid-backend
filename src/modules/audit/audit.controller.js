@@ -15,7 +15,7 @@ import {
 export const listAuditLogs = asyncHandler(async (req, res) => {
   assertAuditLogReadAllowed(req.staffUser);
   const { page, pageSize, ...filters } = req.validatedQuery;
-  const where = await resolveAuditLogWhere(filters);
+  const where = await resolveAuditLogWhere(filters, prisma, req.staffUser);
 
   const [auditLogs, total] = await Promise.all([
     prisma.auditLog.findMany({
@@ -39,7 +39,7 @@ export const listAuditLogs = asyncHandler(async (req, res) => {
 
 export const getAuditLog = asyncHandler(async (req, res) => {
   assertAuditLogReadAllowed(req.staffUser);
-  const [auditLog] = await withAuditFlagReviews([await getAuditLogOrThrow(req.validatedParams.auditId)]);
+  const [auditLog] = await withAuditFlagReviews([await getAuditLogOrThrow(req.validatedParams.auditId, req.staffUser)]);
 
   res.status(200).json({ success: true, data: { auditLog } });
 });
@@ -47,7 +47,7 @@ export const getAuditLog = asyncHandler(async (req, res) => {
 export const exportAuditLogs = asyncHandler(async (req, res) => {
   assertAuditLogReadAllowed(req.staffUser);
   const { page, pageSize, ...filters } = req.validatedQuery;
-  const exported = await getAuditExport(filters);
+  const exported = await getAuditExport(filters, prisma, req.staffUser);
   const { staffSearch, beneficiarySearch, distributionSearch, ...coverage } = filters;
   await writeAuditLog({ userId: req.auth.userId, action: "AUDIT_LOG_PDF_DATA_EXPORTED", entityAffected: "REPORT", details: { format: "PDF", rowCount: exported.total, filters: { ...coverage, staffFilterApplied: Boolean(staffSearch), beneficiaryFilterApplied: Boolean(beneficiarySearch), distributionFilterApplied: Boolean(distributionSearch), dateFrom: filters.dateFrom?.toISOString() ?? null, dateTo: filters.dateTo?.toISOString() ?? null } } });
   exported.auditLogs = await withAuditFlagReviews(exported.auditLogs);

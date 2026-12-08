@@ -248,14 +248,14 @@ async function debitCashHandover(tx, claim, userId, now) {
   }, select: { amount: true, walletId: true } });
   const amount = claim.allocation.amount;
   if (!credit?.amount.equals(amount)) {
-    throw new AppError(409, "CASH_CREDIT_REQUIRED", "DSWD must authorize and post the approved credit before cash handover.");
+    throw new AppError(409, "CASH_CREDIT_REQUIRED", "The responsible office must authorize the approved credit before cash handover.");
   }
   const saved = await tx.walletAccount.updateMany({
     where: { walletId: credit.walletId, beneficiaryId: claim.beneficiaryId, accountStatus: "ACTIVE",
       balance: { gte: amount }, reservedPayoutAmount: { gte: amount } },
     data: { balance: { decrement: amount }, reservedPayoutAmount: { decrement: amount }, lastTransactionAt: now },
   });
-  if (saved.count !== 1) throw new AppError(409, "CASH_RESERVATION_REQUIRED", "The cash credit is unavailable. Refer this claim to DSWD.");
+  if (saved.count !== 1) throw new AppError(409, "CASH_RESERVATION_REQUIRED", "The cash credit is unavailable. Refer this claim to the System Administrator.");
   const wallet = await tx.walletAccount.findUniqueOrThrow({ where: { walletId: credit.walletId }, select: { balance: true } });
   await tx.transaction.create({ data: {
     claimId: claim.claimId, beneficiaryId: claim.beneficiaryId, distributionId: claim.distributionId, walletId: credit.walletId,

@@ -4,6 +4,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import { buildAuditChanges } from "../audit/audit.service.js";
+import { programOwnershipWhere } from "../offices/office.policy.js";
 import { philippineDate } from "../../lib/philippine-date.js";
 import { publishBeneficiaryEvent } from "../../realtime/socket.js";
 import { ELIGIBILITY_STATUSES, evaluateEnrollmentEligibility } from "../enrollments/enrollmentEligibility.service.js";
@@ -100,8 +101,11 @@ export const createProgram = asyncHandler(async (req, res) => {
 });
 
 export const listPrograms = asyncHandler(async (req, res) => {
-  const { page, pageSize, status, search, acceptingApplications } = req.validatedQuery;
+  const { page, pageSize, status, search, officeId, acceptingApplications } = req.validatedQuery;
+  const ownership = programOwnershipWhere(req.staffUser);
   const where = {
+    ...ownership,
+    ...(officeId && !Object.hasOwn(ownership, "officeId") ? { officeId } : {}),
     status: status ?? { not: "ARCHIVED" },
     ...(acceptingApplications ? { AND: [openProgramEnrollmentWhere()] } : {}),
     ...(search ? {

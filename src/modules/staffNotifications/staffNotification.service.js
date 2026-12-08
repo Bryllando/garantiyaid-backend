@@ -1,6 +1,7 @@
 import prisma from "../../lib/prisma.js";
 import { env } from "../../config/env.js";
 import { publishRealtimeEvent } from "../../realtime/socket.js";
+import { OFFICE_STAFF_ROLES } from "../offices/office.policy.js";
 
 export const staffNotificationSelect = {
   notificationId: true,
@@ -129,17 +130,30 @@ export function publishStaffNotificationCreated(notification, publish = publishR
 
 export async function createStaffScopeNotifications({
   barangayId,
+  officeId,
+  distributionId,
   notificationType,
   title,
   message,
   targetPaths,
   deduplicationKey,
 }, database = prisma) {
+  if (distributionId && officeId === undefined) {
+    const distribution = await database.distribution.findUnique({
+      where: { distributionId },
+      select: { program: { select: { officeId: true } } },
+    });
+    officeId = distribution?.program?.officeId;
+  }
   const users = await database.user.findMany({
     where: {
       isActive: true,
+      archivedAt: null,
       OR: [
-        { role: { in: ["SYSTEM_ADMIN", "DSWD_STAFF"] } },
+        { role: "SYSTEM_ADMIN" },
+        ...(officeId
+          ? [{ role: { in: OFFICE_STAFF_ROLES.filter(role => targetPaths[role]) }, officeId }]
+          : [{ role: "DSWD_STAFF" }]),
         ...(barangayId ? [{ role: "BARANGAY_FACILITATOR", barangayId }] : []),
       ],
     },

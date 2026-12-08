@@ -11,6 +11,8 @@ enum UserRole {
   SYSTEM_ADMIN
   DSWD_STAFF
   BARANGAY_FACILITATOR
+  PROGRAM_OFFICER
+  PROGRAM_APPROVER
 }
 
 enum MobileAccountLinkStatus {
@@ -177,6 +179,16 @@ enum ChatbotSessionStatus {
   ENDED
 }
 
+model Office {
+  officeId   String    @id @default(uuid()) @map("office_id") @db.Uuid
+  officeCode String    @unique @map("office_code") @db.VarChar(30)
+  officeName String    @map("office_name") @db.VarChar(150)
+  staff      User[]
+  programs   Program[]
+
+  @@map("offices")
+}
+
 model User {
   userId              String    @id @default(uuid()) @map("user_id") @db.Uuid
   employeeId          String    @unique @map("employee_id") @db.VarChar(30)
@@ -196,12 +208,14 @@ model User {
   role                UserRole
   contactNumber       String?   @map("contact_number") @db.VarChar(20)
   barangayId          String?   @map("barangay_id") @db.Uuid
+  officeId            String?   @map("office_id") @db.Uuid
   isActive            Boolean   @default(true) @map("is_active")
   archivedAt          DateTime? @map("archived_at") @db.Timestamptz(6)
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   barangay                        Barangay?                      @relation("BarangayStaff", fields: [barangayId], references: [barangayId])
+  office                          Office?                        @relation(fields: [officeId], references: [officeId], onDelete: Restrict)
   submittedEnrollments            Enrollment[]                   @relation("EnrollmentSubmitter")
   reviewedEnrollments             Enrollment[]                   @relation("EnrollmentReviewer")
   createdPrograms                 Program[]                      @relation("ProgramCreator")
@@ -243,6 +257,7 @@ model User {
   closedBurialReferrals           BurialReferral[] @relation("BurialReferralCloser")
 
   @@index([archivedAt])
+  @@index([officeId])
   @@map("users")
 }
 
@@ -440,6 +455,7 @@ model Program {
   programName           String        @map("program_name") @db.VarChar(150)
   programCode           String        @unique @map("program_code") @db.VarChar(30)
   programType           String        @map("program_type") @db.VarChar(20)
+  officeId              String?       @map("office_id") @db.Uuid
   description           String?       @db.Text
   grantAmount           Decimal?      @map("grant_amount") @db.Decimal(12, 2)
   budgetAmount          Decimal?      @map("budget_amount") @db.Decimal(14, 2)
@@ -457,11 +473,14 @@ model Program {
   updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   createdBy     User               @relation("ProgramCreator", fields: [createdById], references: [userId])
+  office        Office?            @relation(fields: [officeId], references: [officeId], onDelete: Restrict)
   criteria      ProgramCriterion[]
   enrollments   Enrollment[]
   distributions Distribution[]
+  auditLogs     AuditLog[]
 
   @@index([status])
+  @@index([officeId])
   @@map("programs")
 }
 
@@ -717,11 +736,25 @@ model Enrollment {
   submittedBy User?                    @relation("EnrollmentSubmitter", fields: [submittedById], references: [userId], onDelete: Restrict)
   reviewedBy  User?                    @relation("EnrollmentReviewer", fields: [reviewedById], references: [userId])
   allocations DistributionAllocation[]
+  documentReviews EnrollmentDocumentReview[]
 
   @@unique([beneficiaryId, programId])
   @@index([programId, status])
   @@index([status])
   @@map("enrollments")
+}
+
+model EnrollmentDocumentReview {
+  enrollmentId String @map("enrollment_id") @db.Uuid
+  documentId String @map("document_id") @db.Uuid
+  reviewStatus DocumentReviewStatus @map("review_status")
+  reviewNotes String? @map("review_notes") @db.Text
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
+  document BeneficiaryDocument @relation(fields: [documentId], references: [documentId], onDelete: Cascade)
+
+  @@id([enrollmentId, documentId])
+  @@index([documentId])
+  @@map("enrollment_document_reviews")
 }
 
 enum BurialReferralStatus {
@@ -799,6 +832,7 @@ model BeneficiaryDocument {
   reviewedBy          User?                @relation("DocumentReviewer", fields: [reviewedById], references: [userId])
   replacesDocument    BeneficiaryDocument? @relation("DocumentReplacement", fields: [replacesDocumentId], references: [documentId])
   replacementDocument BeneficiaryDocument? @relation("DocumentReplacement")
+  enrollmentReviews EnrollmentDocumentReview[]
 
   @@index([beneficiaryId, documentType])
   @@index([beneficiaryId, documentType, reviewStatus])
@@ -1377,14 +1411,17 @@ model AuditLog {
   action         String   @db.VarChar(100)
   entityAffected String   @map("entity_affected") @db.VarChar(50)
   recordId       String?  @map("record_id") @db.Uuid
+  programId      String?  @map("program_id") @db.Uuid
   ipAddress      String?  @map("ip_address") @db.VarChar(64)
   details        Json?
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   user User? @relation(fields: [userId], references: [userId])
+  program Program? @relation(fields: [programId], references: [programId], onDelete: SetNull)
 
   @@index([entityAffected, recordId])
   @@index([createdAt])
+  @@index([programId, createdAt])
   @@map("audit_logs")
 }
 

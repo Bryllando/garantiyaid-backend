@@ -4,8 +4,9 @@ import { AppError } from "../utils/AppError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { env } from "../config/env.js";
 import { assertDevAdminAccount, assertDevAdminRequest, isDeveloperAdmin } from "../modules/auth/devAdmin.policy.js";
+import { isOfficeStaff, programOwnershipWhere } from "../modules/offices/office.policy.js";
 
-export const authenticateStaff = asyncHandler(async (req, res, next) => {
+const authenticate = (allowOfficeStaff) => asyncHandler(async (req, res, next) => {
   const authorization = req.get("authorization");
   const [scheme, token] = authorization?.split(" ") ?? [];
 
@@ -38,6 +39,11 @@ export const authenticateStaff = asyncHandler(async (req, res, next) => {
     throw new AppError(401, "INVALID_SESSION", "This staff session is invalid or expired.");
   }
 
+  if (isOfficeStaff(user)) {
+    if (!allowOfficeStaff) throw new AppError(403, "OFFICE_WORKSPACE_REQUIRED", "Open this feature from your assigned office workspace.");
+    programOwnershipWhere(user);
+  }
+
   if (isDeveloperAdmin(user)) {
     assertDevAdminRequest(req, env);
     assertDevAdminAccount(user);
@@ -51,3 +57,6 @@ export const authenticateStaff = asyncHandler(async (req, res, next) => {
   req.staffUser = user;
   return next();
 });
+
+export const authenticateStaff = authenticate(false);
+export const authenticateScopedStaff = authenticate(true);

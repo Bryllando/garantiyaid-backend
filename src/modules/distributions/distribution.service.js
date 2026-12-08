@@ -36,6 +36,7 @@ export const distributionSelect = {
       programName: true,
       programCode: true,
       programType: true,
+      officeId: true,
       status: true,
     },
   },

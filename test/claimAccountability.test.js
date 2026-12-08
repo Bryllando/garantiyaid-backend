@@ -32,7 +32,7 @@ test("only committed receipt and dispute changes publish a scoped dashboard upda
   const disputeResult = { claimId, claim: { allocation: { amount: "0" } } };
   const commits = [{ receipt, created: true }, { receipt, created: false }, disputeResult, disputeResult];
   globalThis.prisma = {
-    distribution: { findFirst: async () => ({ distributionId, barangayId }) },
+    distribution: { findFirst: async () => ({ distributionId, barangayId }), findUnique: async () => ({ barangayId, program: { officeId: null } }) },
     async $transaction() {
       if (!commits.length) throw new Error("rolled back");
       return commits.shift();

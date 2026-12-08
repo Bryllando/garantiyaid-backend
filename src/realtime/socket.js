@@ -253,6 +253,7 @@ export function realtimeRoomsForStaff(staffUser) {
   if (staffUser.role === "BARANGAY_FACILITATOR" && staffUser.barangayId) {
     rooms.push(`barangay:${staffUser.barangayId}`);
   }
+  if (staffUser.officeId) rooms.push(`office:${staffUser.officeId}`);
   return rooms;
 }
 
@@ -264,14 +265,12 @@ export function clearRealtimePublisher(io) {
   if (activeIo === io) activeIo = null;
 }
 
-async function resolveBarangayId(distributionId, barangayId, database) {
-  if (barangayId) return barangayId;
-  if (!distributionId) return null;
-  const distribution = await database.distribution.findUnique({
+async function resolveDistributionScope(distributionId, barangayId, database) {
+  const distribution = distributionId && await database.distribution.findUnique({
     where: { distributionId },
-    select: { barangayId: true },
+    select: { barangayId: true, program: { select: { officeId: true } } },
   });
-  return distribution?.barangayId ?? null;
+  return { resolvedBarangayId: barangayId ?? distribution?.barangayId, officeId: distribution?.program?.officeId };
 }
 
 export async function publishRealtimeEvent(
@@ -284,9 +283,7 @@ export async function publishRealtimeEvent(
     throw new TypeError(`Unsupported realtime event: ${eventName}`);
   }
   try {
-    const resolvedBarangayId = userId
-      ? null
-      : await resolveBarangayId(distributionId, barangayId, database);
+    const { resolvedBarangayId, officeId } = userId ? {} : await resolveDistributionScope(distributionId, barangayId, database);
     const envelope = {
       eventId: randomUUID(),
       event: eventName,
@@ -298,7 +295,9 @@ export async function publishRealtimeEvent(
     let target = userId
       ? activeIo.to(`user:${userId}`)
       : activeIo.to("role:SYSTEM_ADMIN");
-    if (!userId && (resolvedBarangayId || !ADMIN_ONLY_WHEN_UNSCOPED_EVENTS.has(eventName))) {
+    if (officeId) {
+      target = target.to(`office:${officeId}`);
+    } else if (!userId && (resolvedBarangayId || !ADMIN_ONLY_WHEN_UNSCOPED_EVENTS.has(eventName))) {
       target = target.to("role:DSWD_STAFF");
     }
     if (!userId && resolvedBarangayId && !GLOBAL_ONLY_EVENTS.has(eventName)) {

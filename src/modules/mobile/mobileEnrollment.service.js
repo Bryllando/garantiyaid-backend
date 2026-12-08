@@ -9,7 +9,7 @@ const enrollmentResult = { enrollmentId: true, status: true };
 
 export async function getMobileApplicationProgram(database, programId) {
   const program = await database.program.findUnique({ where: { programId }, select: {
-    programId: true, programCode: true, programName: true, status: true, applicationStartDate: true, applicationEndDate: true, applicationsPaused: true,
+    programId: true, programCode: true, programName: true, status: true, officeId: true, applicationStartDate: true, applicationEndDate: true, applicationsPaused: true,
     requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true,
   } });
   if (!program) throw new AppError(404, "PROGRAM_NOT_FOUND", "This program is unavailable. Choose another program.");
@@ -42,7 +42,7 @@ export async function submitBeneficiaryEnrollment(database, beneficiaryId, progr
   const name = [person.firstName, person.middleName, person.lastName].filter(Boolean).join(" ");
   const target = `/enrollments?enrollment=${enrollment.enrollmentId}`;
   const deliveries = await createStaffScopeNotifications({
-    barangayId: person.barangayId, notificationType: "MOBILE_ENROLLMENT_SUBMITTED",
+    barangayId: person.barangayId, officeId: program.officeId, notificationType: "MOBILE_ENROLLMENT_SUBMITTED",
     title: existing ? "Mobile program application resubmitted" : "New mobile program application",
     message: `${name} from Barangay ${person.barangay.barangayName} ${existing ? "resubmitted" : "applied for"} ${program.programName}.`,
     targetPaths: Object.fromEntries(ENROLLMENT_READ_ROLES.map(role => [role, target])),

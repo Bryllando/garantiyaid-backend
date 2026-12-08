@@ -1,10 +1,12 @@
 import prisma from "../../lib/prisma.js";
+import { isOfficeStaff } from "../offices/office.policy.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { AppError } from "../../utils/AppError.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
 import {
   assertDistributionManageAllowed,
   assertDistributionReadAllowed,
+  distributionAccessWhere,
   resolveDistributionListBarangay,
 } from "./distribution.policy.js";
 import {
@@ -138,7 +140,7 @@ export const previewAssistantDistribution = asyncHandler(async (req, res) => {
 });
 
 export const listDistributions = asyncHandler(async (req, res) => {
-  assertDistributionReadAllowed(req.staffUser);
+  if (!isOfficeStaff(req.staffUser)) assertDistributionReadAllowed(req.staffUser);
   const {
     page,
     pageSize,
@@ -158,6 +160,7 @@ export const listDistributions = asyncHandler(async (req, res) => {
     : excludeCancelled === "true" ? { not: "CANCELLED" } : undefined);
   const scopedBarangayId = resolveDistributionListBarangay(req.staffUser, barangayId);
   const where = {
+    ...distributionAccessWhere(req.staffUser),
     ...(search ? { OR: [
       { title: { contains: search, mode: "insensitive" } },
       { location: { contains: search, mode: "insensitive" } },
@@ -200,7 +203,7 @@ export const listDistributions = asyncHandler(async (req, res) => {
 });
 
 export const getDistribution = asyncHandler(async (req, res) => {
-  assertDistributionReadAllowed(req.staffUser);
+  if (!isOfficeStaff(req.staffUser)) assertDistributionReadAllowed(req.staffUser);
   const distribution = await getDistributionOrThrow(
     req.validatedParams.distributionId,
     req.staffUser,

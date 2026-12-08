@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authenticateStaff } from "../../middleware/authenticate.js";
+import { authenticateStaff, authenticateScopedStaff } from "../../middleware/authenticate.js";
 import { authorizeRoles } from "../../middleware/authorize.js";
 import { notificationRateLimiter } from "../../middleware/rateLimit.js";
 import { validateBody, validateParams, validateQuery } from "../../middleware/validate.js";
@@ -71,7 +71,7 @@ notificationRoutes.post(
 );
 
 export const distributionNotificationRoutes = Router();
-distributionNotificationRoutes.use(authenticateStaff);
+distributionNotificationRoutes.use(authenticateScopedStaff);
 distributionNotificationRoutes.post(
   "/:distributionId/notifications/assistant-preview",
   authorizeRoles(...NOTIFICATION_ENQUEUE_ROLES),

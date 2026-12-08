@@ -1,5 +1,6 @@
 import { AppError } from "../../utils/AppError.js";
 import { resolveDistributionListBarangay } from "../distributions/distribution.policy.js";
+import { OFFICE_STAFF_ROLES } from "../offices/office.policy.js";
 
 export const DASHBOARD_READ_ROLES = Object.freeze([
   "SYSTEM_ADMIN",
@@ -7,11 +8,12 @@ export const DASHBOARD_READ_ROLES = Object.freeze([
   "BARANGAY_FACILITATOR",
 ]);
 
-export const DISTRIBUTION_SUMMARY_REPORT_ROLES = DASHBOARD_READ_ROLES;
+export const DISTRIBUTION_SUMMARY_REPORT_ROLES = Object.freeze([...DASHBOARD_READ_ROLES, ...OFFICE_STAFF_ROLES]);
 
 export const DETAILED_REPORT_ROLES = Object.freeze([
   "SYSTEM_ADMIN",
   "DSWD_STAFF",
+  ...OFFICE_STAFF_ROLES,
 ]);
 
 export const FUND_REPORT_ROLES = DETAILED_REPORT_ROLES;
@@ -33,7 +35,7 @@ export function assertDetailedReportAllowed(staffUser) {
     throw new AppError(
       403,
       "FORBIDDEN",
-      "Only System Administrators and DSWD Staff may generate detailed reports and exports.",
+      "This account cannot generate detailed reports and exports.",
     );
   }
 }
@@ -43,7 +45,7 @@ export function assertFundReportAllowed(staffUser) {
     throw new AppError(
       403,
       "FORBIDDEN",
-      "Only System Administrators and DSWD Staff may view global simulated fund utilization.",
+      "This account cannot view fund utilization reports.",
     );
   }
 }
