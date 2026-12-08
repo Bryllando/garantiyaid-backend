@@ -2,14 +2,26 @@ import prisma from "../../lib/prisma.js";
 import { QR_VERIFICATION_REQUIREMENTS } from "../distributions/distributionClaim.service.js";
 import { distributionSlotToResponse } from "../distributions/distributionSlot.service.js";
 
+export const mobileProgramSummarySelect = {
+  programId: true, programCode: true, programName: true,
+  office: { select: { officeName: true } },
+};
+
+export function mobileProgramSummary(program) {
+  return {
+    id: program.programId, code: program.programCode, name: program.programName,
+    officeName: program.office?.officeName ?? null,
+  };
+}
+
 const programSelect = {
-  programId: true, programCode: true, programName: true, programType: true,
+  ...mobileProgramSummarySelect, programType: true,
   description: true, grantAmount: true,
 };
 
 function mobileProgram(program) {
   return {
-    id: program.programId, code: program.programCode, name: program.programName,
+    ...mobileProgramSummary(program),
     type: program.programType, description: program.description,
     grantAmount: program.grantAmount === null ? null : Number(program.grantAmount),
   };

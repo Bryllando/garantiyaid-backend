@@ -17,6 +17,16 @@ function warn(event, error) {
   if (process.env.NODE_ENV !== "test") console.warn({ event, errorName: error?.name, errorCode: error?.code });
 }
 
+/** Silent refresh after a program or its responsible office changes. */
+export async function publishProgramRefresh(where) {
+  try {
+    const enrollments = await prisma.enrollment.findMany({ where, select: { beneficiaryId: true }, distinct: ["beneficiaryId"] });
+    for (const { beneficiaryId } of enrollments) publishBeneficiaryEvent(beneficiaryId, { type: "PROGRAM_UPDATED" });
+  } catch (error) {
+    warn("PROGRAM_MOBILE_REFRESH_FAILED", error);
+  }
+}
+
 /**
  * @param {{ beneficiaryId: string, type: string, key: string, scheduleId?: string|null, distributionId?: string|null,
  *   claimId?: string|null }[]} updates  `key` names the event once; a replay with the same key adds no second notice.

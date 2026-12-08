@@ -1,22 +1,30 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
+import { io as connectSocket } from "socket.io-client";
 
 test("office staff can process their applications and cash claims, with isolated reports and audit history", {
   skip: process.env.RUN_OFFICE_INTEGRATION !== "1",
 }, async t => {
   const url = new URL(process.env.DATABASE_URL);
   assert.ok(["localhost", "127.0.0.1"].includes(url.hostname) && url.pathname === "/office_test");
+  process.env.MOBILE_AUTH_MODE ??= "DEVELOPMENT";
+  process.env.MOBILE_AUTH_SECRET ??= randomUUID() + randomUUID();
 
   const { default: app } = await import("../src/app.js");
   const { default: prisma } = await import("../src/lib/prisma.js");
   const { issueAccessToken } = await import("../src/modules/auth/auth.service.js");
+  const { issueMobileSession } = await import("../src/modules/mobile/mobile.service.js");
   const { submitBeneficiaryEnrollment } = await import("../src/modules/mobile/mobileEnrollment.service.js");
+  const { attachRealtimeServer, MOBILE_REALTIME_EVENT, MOBILE_REALTIME_NAMESPACE } = await import("../src/realtime/socket.js");
 
   const server = app.listen(0, "127.0.0.1");
+  const io = attachRealtimeServer(server);
+  let socket;
   t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
+    socket?.close();
+    await new Promise(resolve => io.close(resolve));
     await prisma.$disconnect();
   });
   await once(server, "listening");
@@ -167,4 +175,49 @@ test("office staff can process their applications and cash claims, with isolated
   assert.equal(credit.amount.toNumber(), 1000);
   const scopedAudit = await request("/audit-logs?action=SIMULATED_BENEFIT_CREDIT_COMPLETED", officer.token);
   assert.ok(scopedAudit.auditLogs.some(row => row.recordId === credit.transactionId));
+
+  const contactNumber = "+639" + randomInt(1e8, 1e9);
+  const link = await prisma.mobileBeneficiaryAccount.create({ data: {
+    beneficiaryId, barangayId, firstName: "Test", lastName: "Applicant", birthDate: new Date("1990-01-01"),
+    issuer: "garantiyaid:phone-login", subject: randomUUID(), status: "LINKED", identityStatus: "APPROVED",
+  } });
+  const account = await prisma.beneficiaryMobileAccount.create({
+    data: { linkId: link.accountId, registration: {}, contactNumber, verifiedAt: day },
+    include: { link: { include: { beneficiary: true } } },
+  });
+  const { accessToken: mobileToken } = await issueMobileSession(prisma, account, "MOBILE_PHONE_AUTHENTICATED");
+  const readMobile = path => request("/mobile/beneficiaries/me" + path, mobileToken);
+  const { pickups } = await readMobile("/wallet");
+  const pickup = pickups.find(row => row.distributionId === distributionId);
+  assert.equal(pickup.program.officeName, "City Scholarship Office");
+  assert.equal(pickup.location, "City Hall");
+  const { enrollments } = await readMobile("/overview");
+  assert.equal(enrollments.find(row => row.id === second.enrollmentId).program.officeName, "City Housing Office");
+  const catalogPage = await readMobile("/document-requirements?pageSize=20");
+  const remainingPages = await Promise.all(Array.from({ length: catalogPage.pagination.totalPages - 1 }, (_, index) =>
+    readMobile(`/document-requirements?pageSize=20&page=${index + 2}`)));
+  const available = [catalogPage, ...remainingPages].flatMap(page => page.programs);
+  assert.equal(available.find(row => row.id === programA).officeName, "City Scholarship Office");
+  assert.equal(available.find(row => row.id === legacy).officeName, null);
+
+  socket = connectSocket(new URL(origin).origin + MOBILE_REALTIME_NAMESPACE, {
+    auth: { token: mobileToken }, transports: ["websocket"], reconnection: false,
+  });
+  const updates = [];
+  socket.on(MOBILE_REALTIME_EVENT, event => updates.push(event.data));
+  await once(socket, "realtime.ready", { signal: AbortSignal.timeout(5_000) });
+  const notificationCount = await prisma.notification.count({ where: { beneficiaryId } });
+  const refresh = once(socket, MOBILE_REALTIME_EVENT, { signal: AbortSignal.timeout(5_000) }).then(async () => {
+    const updated = await readMobile("/wallet");
+    assert.equal(updated.pickups.find(row => row.distributionId === distributionId).program.officeName, "City Education and Scholarship Office");
+  });
+  const officePath = `/offices/${education.officeId}`;
+  const officeName = "City Education and Scholarship Office";
+  await Promise.all([refresh, request(officePath, adminToken, { method: "PATCH", body: { officeName, officeCode: education.officeCode } })]);
+  await request(officePath, adminToken, { method: "PATCH", body: { officeName, officeCode: education.officeCode + "-2" } });
+  const barrier = once(socket, "test.barrier", { signal: AbortSignal.timeout(5_000) });
+  io.of(MOBILE_REALTIME_NAMESPACE).emit("test.barrier");
+  await barrier;
+  assert.deepEqual(updates.map(({ type, notificationId }) => [type, notificationId]), [["PROGRAM_UPDATED", null]]);
+  assert.equal(await prisma.notification.count({ where: { beneficiaryId } }), notificationCount);
 });

@@ -6,7 +6,7 @@ import { clientIpAddress } from "../../utils/clientIp.js";
 import { buildAuditChanges } from "../audit/audit.service.js";
 import { programOwnershipWhere } from "../offices/office.policy.js";
 import { philippineDate } from "../../lib/philippine-date.js";
-import { publishBeneficiaryEvent } from "../../realtime/socket.js";
+import { publishProgramRefresh } from "../mobile/mobileUpdates.service.js";
 import { ELIGIBILITY_STATUSES, evaluateEnrollmentEligibility } from "../enrollments/enrollmentEligibility.service.js";
 import { assertRequiredDocuments, enrollmentApplicationDate, openProgramEnrollmentWhere, programAcceptsEnrollment } from "../enrollments/enrollment.service.js";
 import { activeProgramAllocatedAmount, committedProgramAmounts } from "../distributions/distributionAllocation.service.js";
@@ -53,17 +53,7 @@ async function publishProgramUpdateIfChanged(program, previous) {
   if (program.programName === previous.programName && program.programCode === previous.programCode
     && program.status === previous.status && program.applicationsPaused === previous.applicationsPaused) return;
 
-  try {
-    const enrollments = await prisma.enrollment.findMany({
-      where: { programId: program.programId, status: "APPROVED" },
-      select: { beneficiaryId: true },
-    });
-    for (const { beneficiaryId } of enrollments) {
-      publishBeneficiaryEvent(beneficiaryId, { type: "PROGRAM_UPDATED" });
-    }
-  } catch (error) {
-    console.warn({ event: "PROGRAM_MOBILE_REFRESH_FAILED", programId: program.programId, errorName: error?.name, errorCode: error?.code });
-  }
+  await publishProgramRefresh({ programId: program.programId, status: "APPROVED" });
 }
 
 export const createProgram = asyncHandler(async (req, res) => {

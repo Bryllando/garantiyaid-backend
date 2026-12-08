@@ -5,6 +5,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { prepareUploadedDocument, removeUploadedFile } from "../documents/beneficiaryDocument.controller.js";
 import { assertBeneficiaryDocumentReplacementTransition, resolveBeneficiaryDocumentPath } from "../documents/beneficiaryDocument.service.js";
 import { enrollmentApplicationDate, openProgramEnrollmentWhere, programAcceptsEnrollment } from "../enrollments/enrollment.service.js";
+import { mobileProgramSummary, mobileProgramSummarySelect } from "./mobileOverview.service.js";
 import { lockMobileSession } from "./mobile.service.js";
 
 // Only beneficiary-facing metadata; never expose file paths, hashes, or staff identities.
@@ -32,7 +33,7 @@ export const listMobileDocumentRequirements = asyncHandler(async (req, res) => {
   const where = beneficiaryId ? { OR: [open, { enrollments: { some: { beneficiaryId } } }] } : open;
   const result = await prisma.$transaction(async tx => {
     const total = await tx.program.count({ where });
-    const programs = await tx.program.findMany({ where, select: { programId: true, programCode: true, programName: true,
+    const programs = await tx.program.findMany({ where, select: { ...mobileProgramSummarySelect,
       status: true, applicationStartDate: true, applicationEndDate: true, applicationsPaused: true, requiredDocumentTypes: true, otherRequiredDocumentNames: true, otherRequiredDocumentName: true },
       orderBy: [{ programName: "asc" }, { programId: "asc" }], skip: (page - 1) * pageSize, take: pageSize });
     return { programs: programs.map(program => {
@@ -41,7 +42,7 @@ export const listMobileDocumentRequirements = asyncHandler(async (req, res) => {
       const acceptingApplications = programAcceptsEnrollment(program, today);
       // Released mobile builds use "active" as their application-picker filter.
       const status = program.status === "ARCHIVED" || (program.status === "ACTIVE" && !acceptingApplications) ? "closed" : program.status.toLowerCase();
-      return { id: program.programId, code: program.programCode, name: program.programName, status, acceptingApplications,
+      return { ...mobileProgramSummary(program), status, acceptingApplications,
         requirements: program.requiredDocumentTypes.flatMap(type => type === "OTHER" && names.length
           ? names.map(documentName => ({ docType: "other", documentName })) : [{ docType: type.toLowerCase(), documentName: null }]) };
     }), pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) } };

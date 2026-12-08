@@ -3,15 +3,13 @@ import { distributionSlotToResponse } from "../distributions/distributionSlot.se
 import { transactionSignedAmount } from "../wallets/wallet.service.js";
 import { QR_VERIFICATION_REQUIREMENTS } from "../distributions/distributionClaim.service.js";
 import { payoutToResponse } from "../wallets/simulatedPayout.service.js";
-import { getMobileOverview } from "./mobileOverview.service.js";
+import { getMobileOverview, mobileProgramSummary as program, mobileProgramSummarySelect as programSelect } from "./mobileOverview.service.js";
 
 import { mobileTransferEntry, mobileWalletSummary, walletNumberFor } from "./mobileWalletActions.service.js";
 
 // What this API lets the app do besides reading: open a wallet and send simulated transfers.
 export const MOBILE_WALLET_CAPABILITIES = Object.freeze(["create_wallet", "transfer"]);
 
-const programSelect = { programId: true, programCode: true, programName: true };
-const program = value => ({ id: value.programId, code: value.programCode, name: value.programName });
 const iso = value => value?.toISOString() ?? null;
 const claimSelect = {
   claimId: true, distributionId: true, scheduleId: true, claimStatus: true,
@@ -128,7 +126,7 @@ export async function getMobileWallet(session) {
           status: "not_claimed", verificationMethod: null, claimedAt: null,
           date: schedule.date, queueNumber: schedule.queueNumber, location: schedule.location,
           amount: Number(allocation.amount), program: {
-            id: schedule.program.id, code: schedule.program.code, name: schedule.program.name,
+            id: schedule.program.id, code: schedule.program.code, name: schedule.program.name, officeName: schedule.program.officeName,
           },
           deliveryMode: allocation.distribution.deliveryMode.toLowerCase(),
           verifiedAt: null, releasedAt: null, package: null, receipt: null, needsReview: false,

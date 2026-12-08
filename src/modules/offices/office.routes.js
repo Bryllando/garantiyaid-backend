@@ -7,6 +7,7 @@ import { validateBody, validateParams } from "../../middleware/validate.js";
 import { AppError } from "../../utils/AppError.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { clientIpAddress } from "../../utils/clientIp.js";
+import { publishProgramRefresh } from "../mobile/mobileUpdates.service.js";
 import { OFFICE_STAFF_ROLES } from "./office.policy.js";
 
 const routes = Router();
@@ -35,11 +36,11 @@ routes.get("/", admin, asyncHandler(async (_req, res) => {
 
 const saveOffice = asyncHandler(async (req, res) => {
   const officeId = req.validatedParams?.officeId;
-  const office = await prisma.$transaction(async tx => {
+  const { office, nameChanged } = await prisma.$transaction(async tx => {
     const previous = officeId ? await tx.office.findUnique({ where: { officeId }, select: officeSelect }) : null;
     if (officeId && !previous) throw new AppError(404, "OFFICE_NOT_FOUND", "Office was not found.");
     const data = req.validatedBody;
-    if (previous?.officeName === data.officeName && previous.officeCode === data.officeCode) return previous;
+    if (previous?.officeName === data.officeName && previous.officeCode === data.officeCode) return { office: previous };
     const saved = previous
       ? await tx.office.update({ where: { officeId }, data, select: officeSelect })
       : await tx.office.create({ data, select: officeSelect });
@@ -48,12 +49,13 @@ const saveOffice = asyncHandler(async (req, res) => {
       entityAffected: "OFFICE", recordId: saved.officeId, ipAddress: clientIpAddress(req),
       details: { officeCode: saved.officeCode, officeName: saved.officeName },
     } });
-    return saved;
+    return { office: saved, nameChanged: Boolean(previous && previous.officeName !== saved.officeName) };
   }, { isolationLevel: "Serializable" }).catch(error => {
     if (error.code === "P2002") throw new AppError(409, "OFFICE_CODE_IN_USE", "That office code is already in use.");
     if (error.code === "P2034") throw new AppError(409, "OFFICE_CHANGED", "Office records changed. Refresh and try again.");
     throw error;
   });
+  if (nameChanged) await publishProgramRefresh({ program: { officeId } });
   res.status(officeId ? 200 : 201).json({ success: true, data: { office } });
 });
 routes.post("/", admin, validateBody(officeInput), saveOffice);
@@ -61,14 +63,14 @@ routes.patch("/:officeId", admin, validateParams(officeIdSchema), validateBody(o
 routes.patch("/programs/:programId/owner", admin, validateParams(programIdSchema), validateBody(officeIdSchema.strict()), asyncHandler(async (req, res) => {
   const { programId } = req.validatedParams;
   const { officeId } = req.validatedBody;
-  const office = await prisma.$transaction(async tx => {
+  const { office, changed } = await prisma.$transaction(async tx => {
     const [program, office] = await Promise.all([
       tx.program.findUnique({ where: { programId }, select: { officeId: true, status: true, _count: { select: { enrollments: true, distributions: true } } } }),
       tx.office.findUnique({ where: { officeId }, select: officeSelect }),
     ]);
     if (!program) throw new AppError(404, "PROGRAM_NOT_FOUND", "Program was not found.");
     if (!office) throw new AppError(404, "OFFICE_NOT_FOUND", "Office was not found.");
-    if (program.officeId === officeId) return office;
+    if (program.officeId === officeId) return { office };
     if (program.status === "ARCHIVED" || (program.officeId && (program.status !== "DRAFT" || program._count.enrollments || program._count.distributions))) {
       throw new AppError(409, "PROGRAM_OFFICE_LOCKED", "An assigned office can be changed while the program is a draft with no applications or distribution events.");
     }
@@ -78,11 +80,12 @@ routes.patch("/programs/:programId/owner", admin, validateParams(programIdSchema
       recordId: programId, programId, ipAddress: clientIpAddress(req),
       details: { previousOfficeId: program.officeId, officeId, officeName: office.officeName },
     } });
-    return office;
+    return { office, changed: true };
   }, { isolationLevel: "Serializable" }).catch(error => {
     if (error.code === "P2034") throw new AppError(409, "PROGRAM_OFFICE_CHANGED", "Program ownership changed. Refresh and try again.");
     throw error;
   });
+  if (changed) await publishProgramRefresh({ programId });
   res.json({ success: true, data: { office } });
 }));
 export default routes;
