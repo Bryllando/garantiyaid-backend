@@ -19,6 +19,7 @@ export const auditLogIdSchema = z.object({
 export const auditLogListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  activity: z.literal("changes").optional(),
   action: optionalUppercaseText(100),
   entityAffected: optionalUppercaseText(50),
   recordId: z.uuid().optional(),

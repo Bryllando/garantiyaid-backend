@@ -4,6 +4,20 @@ import { z } from "zod";
 import { auditAccessWhere } from "./audit.policy.js";
 import { programOwnershipWhere } from "../offices/office.policy.js";
 
+const recordChangeActions = new Set([
+  "STAFF_ACCOUNT_UPDATED", "STAFF_ACCOUNT_DEACTIVATED", "STAFF_ACCOUNT_REACTIVATED",
+  "STAFF_ACCOUNT_ARCHIVED", "STAFF_ACCOUNT_RESTORED", "STAFF_ACCOUNT_DELETED",
+  "BARANGAY_UPDATED", "BARANGAY_ARCHIVED", "BARANGAY_RESTORED",
+  "BENEFICIARY_UPDATED", "BENEFICIARY_ARCHIVED", "BENEFICIARY_RESTORED",
+  "BENEFICIARY_MERGED", "BENEFICIARY_PERMANENTLY_DELETED",
+  "MOBILE_ACCOUNT_TRANSFERRED", "MOBILE_ACCOUNT_DELETED",
+  "ENROLLMENT_REVIEW_STARTED", "ENROLLMENT_CORRECTION_REQUESTED", "ENROLLMENT_APPROVED",
+  "ENROLLMENT_REJECTED", "ENROLLMENT_RESUBMITTED",
+  "PROGRAM_UPDATED", "PROGRAM_ACTIVATED", "PROGRAM_CLOSED", "PROGRAM_ARCHIVED", "PROGRAM_RESTORED",
+  "PROGRAM_APPLICATIONS_PAUSED", "PROGRAM_APPLICATIONS_RESUMED", "PROGRAM_REOPENED", "PROGRAM_CRITERION_UPDATED",
+  "DISTRIBUTION_UPDATED", "DISTRIBUTION_OPENED", "DISTRIBUTION_CLOSED", "DISTRIBUTION_CANCELLED",
+]);
+
 const REDACTED_VALUE = "[REDACTED]";
 const SENSITIVE_DETAIL_KEYS = new Set([
   "authorization",
@@ -106,6 +120,7 @@ export function sanitizeAuditDetails(value) {
 export function sanitizeAuditLog(auditLog) {
   return {
     ...auditLog,
+    isRecordChange: recordChangeActions.has(auditLog.action),
     details: auditLog.details == null ? null : sanitizeAuditDetails(auditLog.details),
   };
 }
@@ -124,6 +139,7 @@ export function buildAuditChanges(previous, current, fields, visibleFields) {
 }
 
 export function buildAuditLogWhere({
+  activity,
   action,
   entityAffected,
   recordId,
@@ -131,8 +147,11 @@ export function buildAuditLogWhere({
   dateFrom,
   dateTo,
 }) {
+  const actionFilter = activity === "changes"
+    ? { in: [...recordChangeActions], ...(action ? { equals: action } : {}) }
+    : action;
   return {
-    ...(action ? { action } : {}),
+    ...(actionFilter ? { action: actionFilter } : {}),
     ...(entityAffected ? { entityAffected } : {}),
     ...(recordId ? { recordId } : {}),
     ...(userId ? { userId } : {}),

@@ -105,6 +105,24 @@ test("audit log filters build an exact, inclusive Prisma query", () => {
   assert.deepEqual(buildAuditLogWhere({}), {});
 });
 
+test("the record changes view combines its action group with exact filters and access scope", async () => {
+  const query = auditLogListQuerySchema.parse({ activity: "changes", action: "beneficiary_updated", entityAffected: "beneficiary" });
+  const where = buildAuditLogWhere(query);
+  assert.equal(where.entityAffected, "BENEFICIARY");
+  assert.equal(where.action.equals, "BENEFICIARY_UPDATED");
+  assert.ok(where.action.in.includes("BENEFICIARY_UPDATED"));
+  assert.ok(where.action.in.includes("STAFF_ACCOUNT_UPDATED"));
+  assert.ok(where.action.in.includes("ENROLLMENT_CORRECTION_REQUESTED"));
+  assert.ok(!where.action.in.includes("STAFF_LOGIN"));
+  assert.ok(!where.action.in.includes("AUDIT_ALLOCATION_CANCELLATIONS_FLAGGED"));
+  assert.equal(auditLogListQuerySchema.safeParse({ activity: "unknown" }).success, false);
+  assert.equal(sanitizeAuditLog({ action: "BENEFICIARY_UPDATED", details: null }).isRecordChange, true);
+  assert.equal(sanitizeAuditLog({ action: "STAFF_LOGIN", details: null }).isRecordChange, false);
+  const staff = { role: "DSWD_STAFF" };
+  const scoped = await resolveAuditLogWhere(query, {}, staff);
+  assert.deepEqual(scoped, { ...where, AND: [auditAccessWhere(staff)] });
+});
+
 test("audit search combines actor, beneficiary history and distribution references", async () => {
   const distributionId = "44444444-4444-4444-8444-444444444444";
   const data = {
